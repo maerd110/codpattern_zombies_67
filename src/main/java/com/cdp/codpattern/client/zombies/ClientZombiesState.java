@@ -30,7 +30,7 @@ public final class ClientZombiesState {
     public static Optional<ModeRuntimeStateSnapshot> snapshot() {
         Optional<ModeRuntimeStateSnapshot> latest = latestZombiesSnapshot();
         try {
-            String roomKey = ClientMatchState.roomContextName();
+            String roomKey = currentRoomKey();
             Optional<ModeRuntimeStateSnapshot> current = ClientModeRuntimeState.snapshot(roomKey)
                     .filter(snapshot -> isZombiesRoom(snapshot.roomKey()));
             if (current.isPresent()) {
@@ -48,6 +48,8 @@ public final class ClientZombiesState {
                 .max(Comparator.comparingLong(ModeRuntimeStateSnapshot::revision));
     }
 
+    /** Story transfers can precede the shared lobby context packet; all HUD readers use the same authoritative room. */
+    public static String currentRoomKey(){String story=com.cdp.codpattern.app.zombies.campaign.CampaignRuntime.str(CampaignClient.room,"roomKey");return story.isBlank()?ClientMatchState.roomContextName():story;}
     public static boolean shouldRenderHud() {
         return snapshot()
                 .map(snapshot -> !"WAITING".equals(snapshot.phaseKey()) || metric(snapshot, ZombiesRuntimeStateKeys.METRIC_WAVE) > 0)
@@ -170,10 +172,10 @@ public final class ClientZombiesState {
     }
 
     public static List<String> visibleSodaBuffIds() {
-        if (!ClientMatchState.hasRoomContext()) {
+        if (!isZombiesRoom(currentRoomKey())) {
             return List.of();
         }
-        String roomKey = ClientMatchState.roomContextName();
+        String roomKey = currentRoomKey();
         return ClientModeRuntimeState.snapshot(roomKey)
                 .map(snapshot -> visibleSodaBuffIds(roomKey, snapshot))
                 .orElse(List.of());
@@ -447,7 +449,7 @@ public final class ClientZombiesState {
 
     private static boolean hasCurrentZombiesRoomContext() {
         try {
-            return ClientMatchState.hasRoomContext() && isZombiesRoom(ClientMatchState.roomContextName());
+            return isZombiesRoom(currentRoomKey());
         } catch (ExceptionInInitializerError | NoClassDefFoundError ignored) {
             return false;
         }

@@ -36,6 +36,7 @@ public final class CampaignStore {
             Files.move(tmp,path,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
         }finally{Files.deleteIfExists(tmp);}}catch(IOException e){throw new UncheckedIOException("存档写入失败；保留上一次安全检查点",e);}
     }
-    public static String revision(Object value){try{return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(GSON.toJson(value).getBytes(StandardCharsets.UTF_8)));}catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}}
+    private static JsonElement canonical(JsonElement value){if(value.isJsonObject()){var out=new JsonObject();value.getAsJsonObject().entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e->out.add(e.getKey(),canonical(e.getValue())));return out;}if(value.isJsonArray()){var out=new JsonArray();value.getAsJsonArray().forEach(e->out.add(canonical(e)));return out;}if(value.isJsonPrimitive()&&value.getAsJsonPrimitive().isNumber()){try{return new JsonPrimitive(new java.math.BigDecimal(value.getAsString()).stripTrailingZeros());}catch(NumberFormatException ignored){}}return value.deepCopy();}
+    public static String revision(Object value){try{return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(canonical(GSON.toJsonTree(value)).toString().getBytes(StandardCharsets.UTF_8)));}catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}}
     public static void forget(MinecraftServer server){STORES.remove(server);}
 }

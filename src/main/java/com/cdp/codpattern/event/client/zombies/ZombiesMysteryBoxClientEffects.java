@@ -27,7 +27,7 @@ public final class ZombiesMysteryBoxClientEffects {
         if (event.phase != TickEvent.Phase.END || !ClientZombiesState.shouldRenderHud()) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null) return;
-        String room = ClientMatchState.roomContextName();
+        String room = com.cdp.codpattern.client.zombies.ClientZombiesState.currentRoomKey();
         if (room == null || room.isBlank()) return;
         for (ModeObjectState state : ClientModeObjectState.roomStates(room).values()) {
             if (state == null) continue;

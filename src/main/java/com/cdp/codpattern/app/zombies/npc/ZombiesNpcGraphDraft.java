@@ -65,7 +65,10 @@ public final class ZombiesNpcGraphDraft {
         for (String port : ports(node)) {var next=find(rule,target(node,port));if(next!=null && !next.get("type").getAsString().equals("ENTRY") && reaches(rule,target(node,port),target,visited))return true;}
         return false;
     }
+    public static boolean initializedEntry(JsonObject node){return node!=null&&node.has("initialization")&&!node.get("initialization").isJsonNull();}
+    public static void initializeEntry(JsonObject rule){ensure(rule);var entry=nodes(rule).asList().stream().map(JsonElement::getAsJsonObject).filter(n->n.get("type").getAsString().equals("ENTRY")).findFirst().orElseThrow();if(initializedEntry(entry))return;var settings=new JsonObject();var yes=new JsonObject();var no=new JsonObject();no.addProperty("present",false);settings.add("whenTrue",yes);settings.add("whenFalse",no);entry.add("initialization",settings);if(entry.has("externalPorts")){var ports=entry.getAsJsonArray("externalPorts");for(int i=0;i<ports.size();i++)if(ports.get(i).getAsString().equals("done"))ports.set(i,new com.google.gson.JsonPrimitive("true"));}}
     public static List<String> ports(JsonObject node) {
+        if(initializedEntry(node))return List.of("next","onFalse");
         return switch (node.get("type").getAsString()) { case "CHOICE" -> node.getAsJsonArray("options").asList().stream().map(o -> "option:"+o.getAsJsonObject().get("id").getAsString()).toList(); case "END" -> List.of(); case "BRANCH" -> List.of("next", "onFalse"); default -> List.of("next"); };
     }
     public static JsonObject option(int index) {
@@ -146,7 +149,7 @@ public final class ZombiesNpcGraphDraft {
             if(node.has("segments"))for(var segment:node.getAsJsonArray("segments")){var s=segment.getAsJsonObject();if(s.has("speaker")&&!s.get("speaker").getAsString().isBlank())s.addProperty("speaker",npc.apply(s.get("speaker").getAsString()));}
             for (var c : conditions(node)) for (var value : c.getAsJsonArray("tests")) {
                 var test = value.getAsJsonObject(); String kind = test.get("kind").getAsString();
-                if (kind.equals("NPC_ALIVE")) test.addProperty("reference", npc.apply(test.get("reference").getAsString()));
+                if (kind.equals("NPC_ALIVE") || kind.equals("NPC_STATE")&&!test.get("reference").getAsString().startsWith("actor:")) test.addProperty("reference", npc.apply(test.get("reference").getAsString()));
                 if (kind.equals("RULE_DONE")) test.addProperty("reference", key.apply(test.get("reference").getAsString()));
             }
         }

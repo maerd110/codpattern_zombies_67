@@ -30,24 +30,36 @@ public final class ZombiesNpcRuntime {
     private final Set<String> completed = new HashSet<>();
     private final Map<UUID, Long> lastInteraction = new HashMap<>();
     private final Map<String, Sequence> sequences = new LinkedHashMap<>();
-    private boolean preview;
+    private boolean preview, staging;
+    private final Set<String> absent = new HashSet<>(), published = new HashSet<>();
     private final Set<net.minecraft.world.level.ChunkPos> chunks = new HashSet<>();
     private static final net.minecraft.server.level.TicketType<String> NPC_TICKET =
             net.minecraft.server.level.TicketType.create("zombies-story-npc", String::compareTo);
 
     public ZombiesNpcRuntime(ZombiesMap map) { this.map = map; }
     public Map<String,Boolean> campaignActors(){var result=new LinkedHashMap<String,Boolean>();entities.forEach((id,e)->result.put(id,e.storyAlive()));return result;}
-    public void campaignActor(String id,String value){var e=entities.get(id);if(e!=null){e.setInvisible(value.equals("hidden"));if(e.storyAlive()!=value.equals("alive"))e.apply(new ZombiesNpcConfig.Appearance(null,null,null,value.equals("alive"),null));}}
+    public Map<String,String> campaignActorStates(){var out=new LinkedHashMap<String,String>();entities.forEach((id,e)->out.put(id,absent.contains(id)?"hidden":e.storyAlive()?"alive":"dead"));return out;}
+    public void campaignActor(String id,String value){var e=entities.get(id);if(e!=null){if(!value.equals("hidden")&&e.storyAlive()!=value.equals("alive"))e.apply(new ZombiesNpcConfig.Appearance(null,null,null,value.equals("alive"),null));setPresent(id,!value.equals("hidden"));}}
+    private void setPresent(String id,boolean present){
+        if(present)absent.remove(id);else absent.add(id);
+        if(staging)return;
+        var e=entities.get(id);if(e==null)return;
+        if(!present&&published.remove(id)){
+            var appearance=e.snapshotAppearance();var tag=e.saveWithoutId(new net.minecraft.nbt.CompoundTag());e.discard();
+            var replacement=ZombiesNpcRegister.NPC.get().create(level());if(replacement==null)throw new IllegalStateException("Cannot create NPC");replacement.load(tag);replacement.setUUID(UUID.randomUUID());replacement.bind(this,id);replacement.apply(appearance);entities.put(id,replacement);
+        }else if(present&&!published.contains(id))publish(id);
+    }
+    private void publish(String id){var e=entities.get(id);keepLoaded(e.blockPosition());if(!level().addFreshEntity(e))throw new IllegalStateException("Cannot spawn NPC "+id);published.add(id);}
     public void captureCampaign(com.google.gson.JsonObject state){
-        state.add("npcRules",ZombiesNpcRepository.GSON.toJsonTree(completed));var local=new com.google.gson.JsonObject();entities.forEach((id,e)->{var n=new com.google.gson.JsonObject();n.addProperty("alive",e.storyAlive());n.addProperty("pose",e.basePosture());n.addProperty("x",e.getX());n.addProperty("y",e.getY());n.addProperty("z",e.getZ());n.addProperty("yaw",e.getYRot());local.add(id,n);});state.add("npcs",local);
+        state.add("npcRules",ZombiesNpcRepository.GSON.toJsonTree(completed));var local=new com.google.gson.JsonObject();entities.forEach((id,e)->{var n=new com.google.gson.JsonObject();n.add("appearance",ZombiesNpcRepository.GSON.toJsonTree(e.snapshotAppearance()));n.addProperty("present",!absent.contains(id));n.addProperty("alive",e.storyAlive());n.addProperty("pose",e.basePosture());n.addProperty("x",e.getX());n.addProperty("y",e.getY());n.addProperty("z",e.getZ());n.addProperty("yaw",e.getYRot());local.add(id,n);});state.add("npcs",local);
         var programs=new com.google.gson.JsonArray();for(var s:sequences.values())if(s.rule!=null){var n=new com.google.gson.JsonObject();n.addProperty("npc",s.npc.id());n.addProperty("rule",s.rule.id());n.addProperty("cursor",s.cursor);n.addProperty("index",s.index);n.addProperty("line",s.line);n.addProperty("segment",s.segment);n.addProperty("remaining",Math.max(0,s.due-level().getGameTime()));n.addProperty("nodeStarted",s.nodeStarted);n.addProperty("executedAction",s.executedAction);n.addProperty("actionCompleted",s.actionCompleted);n.addProperty("interactionReceived",s.interactionReceived);if(s.actor!=null)n.addProperty("actor",s.actor.getUUID().toString());programs.add(n);}state.add("npcPrograms",programs);
     }
     public void restoreCampaign(com.google.gson.JsonObject state){
         if(state.has("npcRules"))for(var id:state.getAsJsonArray("npcRules"))completed.add(id.getAsString());
-        if(state.has("npcs"))for(var pair:state.getAsJsonObject("npcs").entrySet()){var e=entities.get(pair.getKey());if(e==null)throw new IllegalArgumentException("检查点引用的 NPC 已被删除："+pair.getKey());var n=pair.getValue().getAsJsonObject();e.apply(new ZombiesNpcConfig.Appearance(null,null,ZombiesNpcConfig.Pose.values()[n.get("pose").getAsInt()],n.get("alive").getAsBoolean(),new ZombiesNpcConfig.Position(n.get("x").getAsDouble(),n.get("y").getAsDouble(),n.get("z").getAsDouble(),n.get("yaw").getAsFloat())));}
+        if(state.has("npcs"))for(var pair:state.getAsJsonObject("npcs").entrySet()){var e=entities.get(pair.getKey());if(e==null)throw new IllegalArgumentException("检查点引用的 NPC 已被删除："+pair.getKey());var n=pair.getValue().getAsJsonObject();if(n.has("appearance"))e.apply(ZombiesNpcRepository.GSON.fromJson(n.get("appearance"),ZombiesNpcConfig.Appearance.class));e.apply(new ZombiesNpcConfig.Appearance(null,null,ZombiesNpcConfig.Pose.values()[n.get("pose").getAsInt()],n.get("alive").getAsBoolean(),new ZombiesNpcConfig.Position(n.get("x").getAsDouble(),n.get("y").getAsDouble(),n.get("z").getAsDouble(),n.get("yaw").getAsFloat())));if(n.has("present"))setPresent(pair.getKey(),n.get("present").getAsBoolean());}
         if(state.has("npcPrograms"))for(var value:state.getAsJsonArray("npcPrograms")){var n=value.getAsJsonObject();var npc=config.npcs().stream().filter(v->v.id().equals(n.get("npc").getAsString())).findFirst().orElseThrow(()->new IllegalArgumentException("检查点中的 NPC 已被删除"));var rule=npc.rules().stream().filter(r->r.id().equals(n.get("rule").getAsString())).findFirst().orElseThrow(()->new IllegalArgumentException("检查点中的规则已被删除"));var actor=map.npcPlayers().stream().filter(p->n.has("actor")&&p.getUUID().toString().equals(n.get("actor").getAsString())).findFirst().orElseGet(()->map.npcPlayers().stream().findFirst().orElse(null));var s=new Sequence(npc,rule,rule.trigger()==ZombiesNpcConfig.Trigger.AUTO?null:actor,rule.executableActions());s.index=n.get("index").getAsInt();s.line=n.get("line").getAsInt();s.segment=n.get("segment").getAsInt();s.nodeStarted=n.get("nodeStarted").getAsBoolean();s.executedAction=n.get("executedAction").getAsBoolean();s.actionCompleted=n.get("actionCompleted").getAsBoolean();s.interactionReceived=n.get("interactionReceived").getAsBoolean();s.due=level().getGameTime()+n.get("remaining").getAsLong();if(s.graphNodes!=null){s.cursor=n.get("cursor").getAsString();var node=s.graphNodes.get(s.cursor);if(node==null)throw new IllegalArgumentException("检查点中的节点已被删除");if(node.type()==ZombiesNpcGraph.Type.CHOICE)s.nodeStarted=false;}sequences.put(npc.id(),s);}
     }
-    public List<ZombiesNpcEntity> supportNpcs(){return entities.values().stream().filter(n->n.storyAlive()&&n.combat.active()).toList();}
+    public List<ZombiesNpcEntity> supportNpcs(){return entities.entrySet().stream().filter(e->!absent.contains(e.getKey())).map(Map.Entry::getValue).filter(n->n.storyAlive()&&n.combat.active()).toList();}
     boolean managementPaused(ZombiesNpcEntity npc){return map.coopRuntime().managementPaused(npc);}
     boolean combatAllowed(){return !preview&&map.currentPhase().isRoundRunning();}
     boolean combatTarget(net.minecraft.world.entity.Entity entity){
@@ -59,12 +71,14 @@ public final class ZombiesNpcRuntime {
     boolean insideCombatArea(net.minecraft.world.phys.Vec3 point){return inBox(BlockPos.containing(point),map.getMapArea().pos1(),map.getMapArea().pos2());}
     private ServerLevel level() { return map.getServerLevel(); }
 
-    public void validate(ZombiesNpcConfig candidate) {
+    public void validate(ZombiesNpcConfig candidate) {validate(candidate,null);}
+    public void validate(ZombiesNpcConfig candidate,com.cdp.codpattern.app.zombies.scenario.ZombiesScenarioConfig scenario) {
         for (var npc : candidate.npcs()) {
             com.cdp.codpattern.app.zombies.service.ZombiesStartupDiagnostics.check(npc.id()+" / 外观与位置", () -> validateAppearance(npc.appearance()));
             for (var rule : npc.rules()) {
                 if (!rule.requiredItem().isBlank()) ZombiesNpcInventory.parse(rule.requiredItem());
                 for (int group : rule.openedBarriers()) requireBarrier(group);
+                if(rule.graph()!=null&&rule.graph().entry().initialization()!=null){validateAppearance(rule.graph().entry().initialization().whenTrue());validateAppearance(rule.graph().entry().initialization().whenFalse());}
                 if (rule.graph() != null) for (var node : rule.graph().nodes()) for (var condition : node.conditions()) for (var test : condition.tests()) {
                     switch (test.kind()) {
                         case BARRIER -> requireBarrier(test.value());
@@ -80,7 +94,7 @@ public final class ZombiesNpcRuntime {
                         parseBlock(placement.block());
                       }
                     }
-                    case MAP_EVENT -> map.scenarioRuntime().requireEvent(action.text());
+                    case MAP_EVENT -> {if(scenario==null)map.scenarioRuntime().requireEvent(action.text());else if(scenario.events().stream().noneMatch(e->e.id().equals(action.text()))&&scenario.tasks().stream().noneMatch(e->e.id().equals(action.text())))throw new IllegalArgumentException("未知地图事件："+action.text());}
                     case OPEN_BARRIER -> requireBarrier(action.barrierGroup());
                     case TAKE_ITEM, GIVE_ITEM -> ZombiesNpcInventory.parse(action.item());
                     default -> { }
@@ -195,7 +209,7 @@ public final class ZombiesNpcRuntime {
     public void start(ZombiesNpcConfig next, boolean isPreview) {
         validate(next);
         reset();
-        config = next;
+        config = next;absent.clear();published.clear();staging=true;
         preview = isPreview;
         if (!next.npcs().isEmpty()) ACTIVE.add(this);
         try {
@@ -205,18 +219,38 @@ public final class ZombiesNpcRuntime {
                 entity.bind(this, npc.id());
                 entity.apply(npc.appearance());
                 if (isPreview) entity.setInvulnerable(true);
-                keepLoaded(entity.blockPosition());
-                if (!level().addFreshEntity(entity)) throw new IllegalStateException("Cannot spawn NPC " + npc.id());
+                if(Boolean.FALSE.equals(npc.appearance().present()))absent.add(npc.id());
                 entities.put(npc.id(), entity);
                 dialogues.put(npc.id(), npc.dialogue());
             }
+            if(!isPreview){
+                boolean resumed=com.cdp.codpattern.app.zombies.campaign.CampaignRuntime.prepareNpcs(map);
+                if(!resumed)for(var npc:config.npcs())for(var rule:npc.rules())if(rule.trigger()==ZombiesNpcConfig.Trigger.INITIAL)initialize(npc,rule);
+            }
+            staging=false;for(var id:entities.keySet())if(!absent.contains(id))publish(id);
         } catch (RuntimeException failure) {
-            reset();
+            staging=false;reset();
             throw failure;
         }
         releaseUnusedChunks();
     }
 
+    private void initialize(ZombiesNpcConfig.Npc npc,ZombiesNpcConfig.Rule rule){
+        var entry=rule.graph().entry();if(entry.initialization()!=null){boolean passed=(entry.condition()==null||condition(entry.condition(),null))&&com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.ready(map,com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.key(map,npc.id(),rule.id(),entry.id()),null);var appearance=passed?entry.initialization().whenTrue():entry.initialization().whenFalse();entities.get(npc.id()).apply(appearance);if(appearance.present()!=null)setPresent(npc.id(),appearance.present());com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.reached(map,npc.id(),rule.id(),entry.id(),passed?"true":"false",null);String next=passed?entry.next():entry.onFalse();if(next.isBlank())completed.add(npc.id()+"."+rule.id());else{var sequence=new Sequence(npc,rule,null,List.of());sequence.cursor=next;sequence.due=level().getGameTime();sequences.put(npc.id(),sequence);}return;}
+
+        var nodes=new HashMap<String,ZombiesNpcGraph.Node>();rule.graph().nodes().forEach(n->nodes.put(n.id(),n));String cursor=rule.graph().entry().id();
+        for(int steps=0;steps<256;steps++){
+            var node=nodes.get(cursor);String next=node.next(),port="done";
+            if(!com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.ready(map,com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.key(map,npc.id(),rule.id(),node.id()),null))throw new IllegalArgumentException("生成前初始化依赖尚未发生的流程，请改用状态条件判断");
+            switch(node.type()){
+                case BRANCH->{boolean passed=condition(node.condition(),null);next=passed?node.next():node.onFalse();port=passed?"true":"false";}
+                case ACTION->executeAction(node.action(),node.action().target()==null?npc.id():node.action().target(),null);
+                case END->{completed.add(npc.id()+"."+rule.id());com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.reached(map,npc.id(),rule.id(),node.id(),port,null);return;}
+                case ENTRY->{} default->throw new IllegalArgumentException("不支持的生成前节点");
+            }
+            com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.reached(map,npc.id(),rule.id(),node.id(),port,null);cursor=next;
+        }throw new IllegalArgumentException("生成前初始化链过长");
+    }
     private void releaseUnusedChunks() {
         var occupied = entities.values().stream().map(entity -> new net.minecraft.world.level.ChunkPos(entity.blockPosition()))
                 .collect(java.util.stream.Collectors.toSet());
@@ -232,7 +266,7 @@ public final class ZombiesNpcRuntime {
         for (var sequence : List.copyOf(sequences.values())) advance(sequence);
         if (!map.currentPhase().isRoundRunning()) return;
         for (var npc : config.npcs()) {
-            if (sequences.containsKey(npc.id())) continue;
+            if (absent.contains(npc.id()) || sequences.containsKey(npc.id())) continue;
             for (var rule : npc.rules()) {
                 if (rule.trigger() == ZombiesNpcConfig.Trigger.AUTO && eligible(npc, rule, wave)) {
                     startSequence(npc, rule, null);
@@ -242,9 +276,11 @@ public final class ZombiesNpcRuntime {
         }
     }
 
-    private boolean eligible(ZombiesNpcConfig.Npc npc, ZombiesNpcConfig.Rule rule, int wave) {
+    private boolean eligible(ZombiesNpcConfig.Npc npc, ZombiesNpcConfig.Rule rule, int wave) { return eligible(npc,rule,wave,null); }
+    private boolean eligible(ZombiesNpcConfig.Npc npc, ZombiesNpcConfig.Rule rule, int wave, ServerPlayer actor) {
         return !completed.contains(npc.id() + "." + rule.id())
                 && rule.eligible(wave, map::npcBarrierOpen, completed)
+                && (rule.graph()==null || com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.ready(map,com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.key(map,npc.id(),rule.id(),rule.graph().entry().id()),actor))
                 && (rule.requiredItem().isBlank() || map.npcPlayers().stream()
                         .anyMatch(player -> ZombiesNpcInventory.contains(player, rule.requiredItem(), rule.requiredCount())));
     }
@@ -252,7 +288,7 @@ public final class ZombiesNpcRuntime {
     public void interact(ServerPlayer player, String id, ZombiesNpcEntity entity) {
         if (preview || !map.currentPhase().isRoundRunning() || !map.isAliveSurvivor(player.getUUID())
                 || player.level() != level() || entities.get(id) != entity || entity.isRemoved()
-                || !entity.storyAlive() || player.distanceToSqr(entity) > 36) return;
+                || absent.contains(id) || !entity.storyAlive() || player.distanceToSqr(entity) > 36) return;
         long now = level().getGameTime();
         if (now - lastInteraction.getOrDefault(player.getUUID(), now - 10) < 10) return;
         lastInteraction.put(player.getUUID(), now);
@@ -269,7 +305,7 @@ public final class ZombiesNpcRuntime {
         }
         var npc = config.npcs().stream().filter(value -> value.id().equals(id)).findFirst().orElseThrow();
         for (var rule : npc.rules()) {
-            if (rule.trigger() == ZombiesNpcConfig.Trigger.INTERACT && eligible(npc, rule, map.npcWave())) {
+            if (rule.trigger() == ZombiesNpcConfig.Trigger.INTERACT && eligible(npc, rule, map.npcWave(),player)) {
                 startSequence(npc, rule, player);
                 return;
             }
@@ -364,7 +400,7 @@ public final class ZombiesNpcRuntime {
         if(actor==null || !config.debug() || !actor.hasPermissions(2))return;String text="剧情正在按设置的间隔执行，请稍候。";
         if(sequence.graphNodes!=null){var node=sequence.graphNodes.get(sequence.cursor);if(node.type()==ZombiesNpcGraph.Type.AWAIT){
             var details=new java.util.ArrayList<String>();for(var test:node.condition().tests())details.add((test.negated()?"不满足 ":"")+switch(test.kind()){
-                case WAVE->"波次达到 "+test.value();case BARRIER->"屏障已开启 "+test.value();case RULE_DONE->"规则已完成 "+test.reference();case NPC_ALIVE->"NPC 存活 "+test.reference();case ITEM_ROOM,ITEM_ACTOR->"持有 "+test.item()+" × "+test.count();case CAMPAIGN_STATE->"战役状态 "+test.reference()+" = "+test.item();case CAMPAIGN_ITEM->"剧情仓库 "+test.reference()+" × "+test.count();});
+                case WAVE->"波次达到 "+test.value();case BARRIER->"屏障已开启 "+test.value();case RULE_DONE->"规则已完成 "+test.reference();case NPC_ALIVE->"NPC 存活 "+test.reference();case NPC_STATE->"NPC 状态 "+test.reference()+" = "+test.item();case ITEM_ROOM,ITEM_ACTOR->"持有 "+test.item()+" × "+test.count();case CAMPAIGN_STATE->"战役状态 "+test.reference()+" = "+test.item();case CAMPAIGN_ITEM->"剧情仓库 "+test.reference()+" × "+test.count();});
             text="等待条件（"+(node.condition().match()==ZombiesNpcGraph.Match.ALL?"全部满足":"任一满足")+"）："+String.join("；",details);
         }}
         long now=level().getGameTime();if(now-sequence.lastNotice>=40||!text.equals(sequence.notice)){actor.sendSystemMessage(Component.literal(text));sequence.lastNotice=now;sequence.notice=text;}
@@ -376,7 +412,8 @@ public final class ZombiesNpcRuntime {
             case ITEM_ROOM -> map.npcPlayers().stream().anyMatch(p -> ZombiesNpcInventory.contains(p, test.item(), test.count()));
             case ITEM_ACTOR -> actor != null && ZombiesNpcInventory.contains(actor, test.item(), test.count());
             case RULE_DONE -> completed.contains(test.reference());
-            case NPC_ALIVE -> entities.containsKey(test.reference()) && entities.get(test.reference()).storyAlive();
+            case NPC_ALIVE -> !absent.contains(test.reference()) && entities.containsKey(test.reference()) && entities.get(test.reference()).storyAlive();
+            case NPC_STATE -> test.reference().startsWith("actor:") ? com.cdp.codpattern.app.zombies.campaign.CampaignRuntime.actorState(map,test.reference().substring(6)).equals(test.item()) : test.item().equals(campaignActorStates().get(test.reference()));
             case CAMPAIGN_STATE -> com.cdp.codpattern.app.zombies.campaign.CampaignRuntime.state(map,test.reference(),test.item());
             case CAMPAIGN_ITEM -> com.cdp.codpattern.app.zombies.campaign.CampaignRuntime.item(map,actor,test.reference(),test.count());
         });
@@ -387,7 +424,7 @@ public final class ZombiesNpcRuntime {
         for (int steps = 0; steps < 256; steps++) {
             var node = sequence.graphNodes.get(sequence.cursor);
             String campaignNode=com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.key(map,sequence.npc.id(),sequence.rule.id(),node.id());
-            if(!com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.ready(map,campaignNode,sequence.actor)){sequence.due=now+20;return;}
+            if(!com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.ready(map,campaignNode,sequence.actor)){if(node.type()==ZombiesNpcGraph.Type.ENTRY){sequences.remove(sequence.npc.id());releaseUnusedChunks();}else sequence.due=now+20;return;}
             String next = node.next();
             String signalPort="done";
             switch (node.type()) {
@@ -432,6 +469,7 @@ public final class ZombiesNpcRuntime {
                         if (sequence.due > now) return;
                     }
                     String target = action.target() == null ? sequence.npc.id() : action.target();
+                    if(action.kind()==ZombiesNpcConfig.Kind.MAP_EVENT&&!com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.ready(map,com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.mapEventKey(map,action.text()),sequence.actor)){sequence.due=now+20;return;}
                     if (action.kind() == ZombiesNpcConfig.Kind.DIALOGUE) {
                         String[] lines = action.text().split("\\n", -1);
                         int interval = ZombiesNpcConfig.intervalTicks(action.dialogueIntervalSeconds() == null
@@ -440,12 +478,13 @@ public final class ZombiesNpcRuntime {
                             say(target, lines[sequence.line++]);
                             if (sequence.line < lines.length && interval > 0) { sequence.due = now + interval; return; }
                         }
-                    } else executeAction(action, target, sequence.actor);
+                    } else if(!com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.boundItemAction(map,sequence.npc.id(),sequence.rule.id(),node.id(),action.kind(),sequence.actor))executeAction(action, target, sequence.actor);
                     sequence.executedAction = true; sequence.blockedMessage = "";
                     sequence.actionCompleted=true;
                 }
             }
             campaignReached(sequence,node,signalPort);
+            if(next.isBlank()&&node.externalPorts().contains(signalPort)){completed.add(sequence.npc.id()+"."+sequence.rule.id());sequences.remove(sequence.npc.id());releaseUnusedChunks();return;}
             if(next.equals(sequence.rule.graph().entry().id())) {
                 sequence.cursor=next;sequence.nodeStarted=false;sequence.line=0;sequence.segment=0;sequence.executedAction=false;
                 if(sequence.rule.trigger()==ZombiesNpcConfig.Trigger.INTERACT){sequences.remove(sequence.npc.id());releaseUnusedChunks();}
@@ -481,6 +520,7 @@ public final class ZombiesNpcRuntime {
                 s.actor=map.npcPlayers().stream().filter(p->map.isAliveSurvivor(p.getUUID())&&com.cdp.codpattern.app.zombies.campaign.CampaignVotes.connected(p)).findFirst().orElse(s.actor);
                 if(chosen.condition()!=null&&!condition(chosen.condition(),s.actor)){s.nodeStarted=false;return;}
                 try{if(!com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.ready(map,com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.key(map,s.npc.id(),s.rule.id(),node.id()),s.actor))throw new IllegalArgumentException("跨关前置条件尚未满足");campaignReached(s,node,chosen.id());}catch(IllegalArgumentException blocked){s.nodeStarted=false;s.voteQueued=false;if(s.actor!=null)s.actor.sendSystemMessage(Component.literal(blocked.getMessage()));return;}
+                if(chosen.next().isBlank()&&node.externalPorts().contains(chosen.id())){completed.add(s.npc.id()+"."+s.rule.id());sequences.remove(s.npc.id());releaseUnusedChunks();return;}
                 s.cursor=chosen.next();s.nodeStarted=chosen.closeOnSelect()||chosen.next().equals(node.id());s.line=0;s.segment=0;s.due=level().getGameTime();
                 if(chosen.next().equals(s.rule.graph().entry().id())){sequences.remove(s.npc.id());releaseUnusedChunks();}
             });return;
@@ -523,6 +563,7 @@ public final class ZombiesNpcRuntime {
             }
             try{if(!com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.ready(runtime.map,com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.key(runtime.map,s.npc.id(),s.rule.id(),node.id()),player))return false;runtime.campaignReached(s,node,selected.id());}catch(IllegalArgumentException blocked){player.sendSystemMessage(Component.literal(blocked.getMessage()));return false;}
             runtime.closeDialogue(s);
+            if(selected.next().isBlank()&&node.externalPorts().contains(selected.id())){runtime.completed.add(s.npc.id()+"."+s.rule.id());runtime.sequences.remove(s.npc.id());runtime.releaseUnusedChunks();return true;}
             if(selected.next().equals(s.rule.graph().entry().id())) {
                 runtime.sequences.remove(s.npc.id());runtime.releaseUnusedChunks();return true;
             }
@@ -542,7 +583,7 @@ public final class ZombiesNpcRuntime {
                 actor.sendSystemMessage(action.kind()==ZombiesNpcConfig.Kind.GIVE_ITEM?ZombiesNpcInventory.receivedMessage(action.item(),action.count()):Component.translatable("npc.item.delivered",ZombiesNpcInventory.parse(action.item()).getHoverName(),action.count()));
             }
             case NPC -> {
-                if (action.appearance() != null) entities.get(target).apply(action.appearance());
+                if (action.appearance() != null) {entities.get(target).apply(action.appearance());if(action.appearance().present()!=null)setPresent(target,action.appearance().present());}
                 if (action.dialogue() != null) dialogues.put(target, action.dialogue());
             }
             case OPEN_BARRIER -> {
@@ -636,7 +677,7 @@ public final class ZombiesNpcRuntime {
         ACTIVE.remove(this);
         for(var sequence:sequences.values())closeDialogue(sequence);
         entities.values().forEach(net.minecraft.world.entity.Entity::discard);
-        entities.clear();
+        entities.clear();absent.clear();published.clear();staging=false;
         dialogues.clear();
         sequences.clear();
         if (level() != null) {

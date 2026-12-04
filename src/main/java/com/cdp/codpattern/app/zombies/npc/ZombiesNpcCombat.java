@@ -48,6 +48,7 @@ final class ZombiesNpcCombat {
         npc.setItemSlot(EquipmentSlot.MAINHAND,next.mode()==ZombiesNpcConfig.CombatMode.OFF?ItemStack.EMPTY:loan.isEmpty()?(next.gun().isBlank()?ItemStack.EMPTY:gun(next.gun())):loan.copy());weaponRevision=UUID.randomUUID();
         npc.setDropChance(EquipmentSlot.MAINHAND,0);
     }
+    ZombiesNpcConfig.Combat settings(){return config;}
     boolean active(){return config!=null&&config.mode()!=ZombiesNpcConfig.CombatMode.OFF;}
     private void stop(){resetStance();npc.setDeltaMovement(Vec3.ZERO);npc.setTarget(null);npc.getNavigation().stop();if(drawn)IGunOperator.fromLivingEntity(npc).aim(false);npc.setNoAi(true);npc.setNoGravity(true);}
     void tick(){

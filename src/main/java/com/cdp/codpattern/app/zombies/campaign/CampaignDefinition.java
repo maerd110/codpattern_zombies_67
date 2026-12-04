@@ -6,9 +6,11 @@ import java.util.*;
 public record CampaignDefinition(int version, List<Campaign> campaigns, List<Entry> states,
         List<Entry> actors, List<Entry> items, List<Entry> tasks, List<Entry> collections, List<Event> events, CampaignCanvas canvas) {
     public CampaignDefinition(int version,List<Campaign> campaigns,List<Entry> states,List<Entry> actors,List<Entry> items,List<Entry> tasks,List<Entry> collections,List<Event> events){this(version,campaigns,states,actors,items,tasks,collections,events,CampaignCanvas.empty());}
-    public record Entry(String id, String name, String description, String icon) {
-        public Entry(String id,String name,String description){this(id,name,description,"");}
-        public Entry { id = CampaignDefinition.id(id); name = text(name, 128); description = text(description, 2048);icon=text(icon,16384); }
+    public record Entry(String id, String name, String description, String icon, String item, String chapter, String legacyTag) {
+        public Entry(String id,String name,String description,String icon,String item,String chapter){this(id,name,description,icon,item,chapter,"");}
+        public Entry(String id,String name,String description){this(id,name,description,"","","");}
+        public Entry(String id,String name,String description,String icon){this(id,name,description,icon,"","");}
+        public Entry { legacyTag=text(legacyTag,64);if(!legacyTag.isBlank())CampaignDefinition.id(legacyTag);item=text(item,16384);chapter=text(chapter,64);if(!chapter.isBlank())chapter=CampaignDefinition.id(chapter);if(item.isBlank()&&icon!=null&&!icon.isBlank())item=icon; id = CampaignDefinition.id(id); name = text(name, 128); description = text(description, 2048);icon=text(icon,16384); }
     }
     public record Campaign(String id, String name, List<Chapter> chapters) {
         public Campaign { id = CampaignDefinition.id(id); name = text(name, 128); chapters = copy(chapters, 128); unique(chapters.stream().map(Chapter::id).toList()); }
@@ -28,7 +30,8 @@ public record CampaignDefinition(int version, List<Campaign> campaigns, List<Ent
     public CampaignDefinition {
         if(version!=1)throw new IllegalArgumentException("未知战役配置版本");
         canvas=canvas==null?CampaignCanvas.empty():canvas;
-        campaigns=copy(campaigns,32);states=copy(states,256);actors=copy(actors,256);items=copy(items,256);tasks=copy(tasks,256);collections=copy(collections,256);events=copy(events,512);
+        campaigns=copy(campaigns,32);states=copy(states,2048);actors=copy(actors,256);items=copy(items,256);tasks=copy(tasks,256);collections=copy(collections,256);events=copy(events,512);
+        states=CampaignMilestones.definitions(states,canvas);
         unique(campaigns.stream().map(Campaign::id).toList());
         for(var list:List.of(states,actors,items,tasks,collections))unique(list.stream().map(Entry::id).toList());
         unique(events.stream().map(Event::id).toList());
@@ -45,6 +48,11 @@ public record CampaignDefinition(int version, List<Campaign> campaigns, List<Ent
             }
         }
         canvas.validate(campaigns,states,actors,items,tasks,collections,events);
+    }
+    /** Diagnose incomplete editor operations before Gson wraps a record constructor failure. */
+    public static CampaignDefinition parseDraft(com.google.gson.JsonObject draft){
+        if(draft.has("events"))for(var value:draft.getAsJsonArray("events")){var event=value.getAsJsonObject();if(!event.has("effects"))continue;int index=0;for(var v:event.getAsJsonArray("effects")){index++;var effect=v.getAsJsonObject();String op=CampaignRuntime.str(effect,"operation"),key=CampaignRuntime.str(effect,"key");String target=switch(op){case "STATE"->"重要状态";case "TASK"->"战役任务";case "ACTOR"->"人物";case "GIVE","TAKE"->"剧情道具";case "COLLECTION"->"账号收藏";default->"检查点标识";};String name=CampaignRuntime.str(event,"name");if(name.isBlank())name=CampaignRuntime.str(event,"id");if(key.isBlank())throw new IllegalArgumentException("事件「"+name+"」第 "+index+" 项操作尚未选择"+target+"，请编辑该操作选择目标，或删除此操作。");try{id(key);}catch(IllegalArgumentException invalid){throw new IllegalArgumentException("事件「"+name+"」第 "+index+" 项操作的目标编号无效："+key);}}}
+        return CampaignStore.GSON.fromJson(draft,CampaignDefinition.class);
     }
     public static CampaignDefinition empty(){return new CampaignDefinition(1,List.of(),List.of(),List.of(),List.of(),List.of(),List.of(),List.of());}
     public Chapter chapter(String id){return campaigns.stream().flatMap(c->c.chapters().stream()).filter(c->c.id().equals(id)).findFirst().orElseThrow(()->new IllegalArgumentException("章节不存在："+id));}

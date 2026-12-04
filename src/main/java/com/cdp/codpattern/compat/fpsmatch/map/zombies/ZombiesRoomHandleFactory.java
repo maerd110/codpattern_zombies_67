@@ -205,7 +205,7 @@ final class ZombiesRoomHandleFactory {
         }
 
         @Override
-        public JoinRoomResult join(ServerPlayer player, JoinRoomRequest request) {
+        public JoinRoomResult checkTransferAdmission(ServerPlayer player, JoinRoomRequest request) {
             if (player == null) {
                 return JoinRoomResult.failure(roomId(), CODE_PLAYER_MISSING, "");
             }
@@ -216,8 +216,7 @@ final class ZombiesRoomHandleFactory {
             }
             if (map.runtimeState().phase() != ZombiesGamePhase.WAITING) {
                 if(map.campaignCanJoin()&&(request==null||!request.spectator())){
-                    try{map.campaignLateJoin(player);rosterCoordinator.broadcastFullSnapshot();return JoinRoomResult.success(roomId(),CODE_OK);}
-                    catch(RuntimeException failure){return JoinRoomResult.failure(roomId(),CODE_PHASE_LOCKED,failure.getMessage());}
+                    return JoinRoomResult.success(roomId(), CODE_OK);
                 }
                 return JoinRoomResult.failure(roomId(), CODE_PHASE_LOCKED, "");
             }
@@ -228,7 +227,32 @@ final class ZombiesRoomHandleFactory {
             if (map.isSurvivorTeamFull()) {
                 return JoinRoomResult.failure(roomId(), CODE_TEAM_FULL, "");
             }
+            if (!com.cdp.codpattern.config.storage.ServerMapStorage.canUse(gameType())) {
+                return JoinRoomResult.failure(roomId(), "STORAGE_LOCKED", "message.codpattern.storage.locked");
+            }
+            return JoinRoomResult.success(roomId(), CODE_OK);
+        }
 
+        @Override
+        public JoinRoomResult join(ServerPlayer player, JoinRoomRequest request) {
+            JoinRoomResult admission = checkTransferAdmission(player, request);
+            if (!admission.success()) return admission;
+            if (CODE_ALREADY_JOINED.equals(admission.code())) {
+                com.cdp.codpattern.app.zombies.campaign.CampaignLobby.joined(map, player);
+                return admission;
+            }
+            if (com.phasetranscrystal.fpsmatch.core.FPSMCore.isMemberOfOtherRoom(player, roomId())) {
+                return JoinRoomResult.failure(roomId(), "ALREADY_IN_OTHER_ROOM", "");
+            }
+            if (map.runtimeState().phase() != ZombiesGamePhase.WAITING) {
+                try {
+                    map.campaignLateJoin(player);
+                    rosterCoordinator.broadcastFullSnapshot();
+                    return admission;
+                } catch (RuntimeException failure) {
+                    return JoinRoomResult.failure(roomId(), CODE_PHASE_LOCKED, failure.getMessage());
+                }
+            }
             map.join(ZombiesTeamNames.SURVIVORS, player);
             if (!map.checkGameHasPlayer(player.getUUID())) {
                 return JoinRoomResult.failure(roomId(), CODE_UNKNOWN, "");
@@ -236,7 +260,7 @@ final class ZombiesRoomHandleFactory {
 
             map.onSurvivorJoined(player);
             rosterCoordinator.broadcastFullSnapshot();
-            return JoinRoomResult.success(roomId(), CODE_OK);
+            return admission;
         }
 
         @Override

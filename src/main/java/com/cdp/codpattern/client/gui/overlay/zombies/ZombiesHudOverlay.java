@@ -113,6 +113,9 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
     private static long intermissionWaveStartedAtMs;
     private static String resultPhaseKey = "";
     private static long resultPhaseStartedAtMs;
+    private static boolean resultDismissed;
+    public static void dismissResult(){if(isResultPhase(ClientZombiesState.phaseKey())){resultPageTickMs(ClientZombiesState.phaseKey());resultDismissed=true;}}
+    public static boolean resultCycleComplete(long elapsed){return elapsed>=RESULT_PAGE_COUNT*RESULT_PAGE_DURATION_MS;}
 
     private ZombiesHudOverlay() {
     }
@@ -422,6 +425,7 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
             String phase
     ) {
         long pageTick = resultPageTickMs(phase);
+        if(resultDismissed||resultCycleComplete(pageTick)||Minecraft.getInstance().screen!=null)return;
         int pageIndex = resultPageIndex(pageTick);
         int alpha = Mth.clamp(Math.round(computeResultPageAlpha(pageTick) * 255.0F), 0, 255);
         if (alpha <= 0) {
@@ -647,7 +651,7 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
             return Optional.empty();
         }
 
-        String roomKey = ClientMatchState.roomContextName();
+        String roomKey = com.cdp.codpattern.client.zombies.ClientZombiesState.currentRoomKey();
         if (roomKey == null || roomKey.isBlank()) {
             return Optional.empty();
         }
@@ -963,7 +967,7 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
                 || isResultPhase(ClientZombiesState.phaseKey())) {
             return false;
         }
-        return heldWeaponPanelData(minecraft.player.getMainHandItem(), ClientMatchState.roomContextName())
+        return heldWeaponPanelData(minecraft.player.getMainHandItem(), com.cdp.codpattern.client.zombies.ClientZombiesState.currentRoomKey())
                 .flatMap(data -> heldWeaponPanelLayout(minecraft.font, data,
                         minecraft.getWindow().getGuiScaledWidth(), minecraft.getWindow().getGuiScaledHeight()))
                 .isPresent();
@@ -989,7 +993,7 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
             return;
         }
         Optional<HeldWeaponPanelData> dataOptional = heldWeaponPanelData(
-                player.getMainHandItem(), ClientMatchState.roomContextName());
+                player.getMainHandItem(), com.cdp.codpattern.client.zombies.ClientZombiesState.currentRoomKey());
         if (dataOptional.isEmpty()) {
             return;
         }
@@ -1352,15 +1356,15 @@ public final class ZombiesHudOverlay implements IGuiOverlay {
 
     private static void clearResultPageTracking() {
         resultPhaseKey = "";
-        resultPhaseStartedAtMs = 0L;
+        resultPhaseStartedAtMs = 0L;resultDismissed=false;
     }
 
     private static long resultPageTickMs(String phase) {
         long now = System.currentTimeMillis();
-        String safePhase = phase == null ? "" : phase;
+        String safePhase = (phase == null ? "" : phase)+":"+ClientZombiesState.snapshot().map(s->s.roomKey().toString()).orElse("")+":"+com.cdp.codpattern.app.zombies.campaign.CampaignRuntime.str(com.cdp.codpattern.client.zombies.CampaignClient.room,"instance");
         if (!safePhase.equals(resultPhaseKey) || resultPhaseStartedAtMs <= 0L) {
             resultPhaseKey = safePhase;
-            resultPhaseStartedAtMs = now;
+            resultPhaseStartedAtMs = now;resultDismissed=false;
         }
         return Math.max(0L, now - resultPhaseStartedAtMs);
     }

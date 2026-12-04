@@ -18,6 +18,7 @@ public final class ZombiesScenarioScreen extends Screen {
     private final Screen parent;
     private final String map;
     private JsonObject data;
+    private Runnable workspaceSave,workspaceChanged;
     private String saved="",revision="",message="";
     private boolean editable,suspended;
     private UUID pending;
@@ -41,6 +42,7 @@ public final class ZombiesScenarioScreen extends Screen {
         JsonObject selected(){return selected<0||selected>=entries.size()?null:entries.get(selected).getAsJsonObject();}
     }
     public ZombiesScenarioScreen(Screen parent,String map){super(Component.literal("关卡波次与剧情"));this.parent=parent;this.map=map;active=this;}
+    ZombiesScenarioScreen(Screen parent,String map,JsonObject data,List<String> rules,List<String> mobs,Runnable save,Runnable changed,String event){this(parent,map);this.data=data;this.ruleIds=rules;this.mobIds=mobs;this.workspaceSave=save;this.workspaceChanged=changed;this.editable=true;this.saved=data.toString();this.page=3;root();if(event!=null&&!event.isBlank()){var l=level();for(int i=0;i<l.entries.size();i++)if(str(l.entries.get(i).getAsJsonObject(),"id","").equals(event)){l.selected=i;l.detail=true;}}}
     public static void disconnected(){active=null;}
     public static boolean reopenIfSuspended(String map){if(active==null||!active.suspended||!active.map.equals(map))return false;active.suspended=false;active.selectionRegion=null;net.minecraft.client.Minecraft.getInstance().setScreen(active);return true;}
     public void load(){request("load","");}
@@ -87,8 +89,8 @@ public final class ZombiesScenarioScreen extends Screen {
         for(int i=0;i<6;i++){int j=i;button((page==i?"● ":"")+names[i],12+i*(w+2),27,w,()->{page=j;root();message="";refresh();},pending==null);}
         int bw=(width-28)/3;
         button("保存配置",12,height-27,bw,this::save,canEdit());
-        button("重新读取",14+bw,height-27,bw,()->{if(dirty())minecraft.setScreen(new ConfirmScreen(ok->{minecraft.setScreen(this);if(ok)load();},Component.literal("放弃未保存的修改？"),Component.empty()));else load();},pending==null);
-        button("返回部署工具",16+bw*2,height-27,bw,this::exit,pending==null);
+        button(workspaceSave==null?"重新读取":"返回逻辑画布",14+bw,height-27,bw,()->{if(workspaceSave!=null){exit();return;}if(dirty())minecraft.setScreen(new ConfirmScreen(ok->{minecraft.setScreen(this);if(ok)load();},Component.literal("放弃未保存的修改？"),Component.empty()));else load();},pending==null);
+        button(workspaceSave==null?"返回部署工具":"返回逻辑画布",16+bw*2,height-27,bw,this::exit,pending==null);
         if(data==null)return;
         var l=level();
         button(l.detail||navigation.size()>1?"‹ 返回上级":"场景容量设置",12,54,Math.min(100,(width-30)/3),()->{if(l.detail||navigation.size()>1)back();else openLimits();},pending==null);
@@ -260,12 +262,12 @@ public final class ZombiesScenarioScreen extends Screen {
     private void blockPicker(JsonObject r){var choices=new ArrayList<ZombiesNpcStackPickerScreen.Entry>();for(var b:net.minecraft.core.registries.BuiltInRegistries.BLOCK)if(ZombiesNpcRuntime.supportsStoryBlock(b.defaultBlockState())){var stack=new net.minecraft.world.item.ItemStack(b);if(!stack.isEmpty())choices.add(new ZombiesNpcStackPickerScreen.Entry(stack,net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(b).toString(),stack.getHoverName().getString(),1));}minecraft.setScreen(new ZombiesNpcStackPickerScreen(this,"选择部署方块",choices,x->{r.addProperty("block",x.value());refresh();}));}
     private static String unique(JsonArray a,String prefix){int i=1;while(true){String id=prefix+i;if(a.asList().stream().noneMatch(e->str(e.getAsJsonObject(),"id","").equals(id)))return id;i++;}}
     private void normalize(JsonElement e){if(e.isJsonObject()){var o=e.getAsJsonObject();for(var k:List.copyOf(o.keySet())){var v=o.get(k);if(v.isJsonPrimitive()&&v.getAsString().isBlank()&&Set.of("healthMultiplier","damageMultiplier","speedMultiplier","maxAlive","fastestSpawnIntervalTicks","slowestSpawnIntervalTicks","killPoints","assistPoints","time","weather").contains(k))o.remove(k);else normalize(v);}}else if(e.isJsonArray())e.getAsJsonArray().forEach(this::normalize);}
-    private void save(){try{var candidate=data.deepCopy();normalize(candidate);var config=ZombiesNpcRepository.GSON.fromJson(candidate,ZombiesScenarioConfig.class);var r=new JsonObject();r.addProperty("revision",revision);r.add("config",ZombiesNpcRepository.GSON.toJsonTree(config));request("save",r.toString());}catch(RuntimeException e){message=detail(e);}}
+    private void save(){try{if(workspaceSave!=null){normalize(data);ZombiesNpcRepository.GSON.fromJson(data,ZombiesScenarioConfig.class);workspaceChanged.run();minecraft.setScreen(parent);workspaceSave.run();return;}var candidate=data.deepCopy();normalize(candidate);var config=ZombiesNpcRepository.GSON.fromJson(candidate,ZombiesScenarioConfig.class);var r=new JsonObject();r.addProperty("revision",revision);r.add("config",ZombiesNpcRepository.GSON.toJsonTree(config));request("save",r.toString());}catch(RuntimeException e){message=detail(e);}}
     @Override public void tick(){if(pending!=null&&System.currentTimeMillis()>deadline){pending=null;captureTarget=null;message="请求超时，请重试。";refresh();}for(var c:children())if(c instanceof EditBox b)b.tick();}
     @Override public boolean mouseScrolled(double x,double y,double delta){var l=level();if(l==null)return false;if(l.detail)l.detailScroll+=delta>0?-2:2;else l.scroll+=delta>0?-1:1;refresh();return true;}
     @Override public boolean keyPressed(int key,int scan,int mods){if(key==GLFW.GLFW_KEY_S&&hasControlDown()&&canEdit()){save();return true;}if(!(getFocused() instanceof EditBox)){if(key==GLFW.GLFW_KEY_ENTER&&level()!=null&&!level().detail){open();return true;}if(key==GLFW.GLFW_KEY_DELETE&&canEdit()){deleteSelected();return true;}}return super.keyPressed(key,scan,mods);}
     @Override public void onClose(){if(level()!=null&&(level().detail||navigation.size()>1))back();else exit();}
-    private void exit(){if(dirty())minecraft.setScreen(new ConfirmScreen(ok->{if(ok){active=null;minecraft.setScreen(parent);}else minecraft.setScreen(this);},Component.literal("放弃未保存的关卡剧情修改？"),Component.empty()));else{active=null;minecraft.setScreen(parent);}}
+    private void exit(){if(workspaceSave!=null){workspaceChanged.run();active=null;minecraft.setScreen(parent);return;}if(dirty())minecraft.setScreen(new ConfirmScreen(ok->{if(ok){active=null;minecraft.setScreen(parent);}else minecraft.setScreen(this);},Component.literal("放弃未保存的关卡剧情修改？"),Component.empty()));else{active=null;minecraft.setScreen(parent);}}
     @Override public boolean isPauseScreen(){return false;}
     @Override public void render(GuiGraphics g,int mx,int my,float partial){
         graphics=g;g.fill(0,0,width,height,0xF0101923);String title="关卡波次与剧情 · "+map+(dirty()?" *":"");g.drawString(font,font.plainSubstrByWidth(title,width-146),12,10,0xFF83D9BA,false);

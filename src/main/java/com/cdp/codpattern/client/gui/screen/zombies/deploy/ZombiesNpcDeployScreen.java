@@ -29,8 +29,15 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class ZombiesNpcDeployScreen extends Screen {
     private static final AtomicLong REQUESTS = new AtomicLong();
     private static final int ROW = 25;
-    private final Screen parent;
-    private Runnable workspaceSave;
+    private Screen parent;
+    private Runnable workspaceSave,savePerson,choosePerson;
+    private java.util.function.BiConsumer<String,String> workspaceRename;
+    private java.util.function.Consumer<String> workspaceDelete;
+    void workspaceDelete(java.util.function.Consumer<String> delete){workspaceDelete=delete;}
+    void workspaceRename(java.util.function.BiConsumer<String,String> rename){workspaceRename=rename;}
+    private java.util.function.Supplier<List<String>> workspaceEvents;
+    void workspaceEvents(java.util.function.Supplier<List<String>> events){workspaceEvents=events;}
+    void workspaceNpcActions(Runnable save,Runnable choose){savePerson=save;choosePerson=choose;}
     private final ZombiesDeployDraft deployment;
     private ZombiesNpcEditorDraft draft;
     private String revision = "";
@@ -69,7 +76,7 @@ public final class ZombiesNpcDeployScreen extends Screen {
     public String mapName() { return deployment.selectedMap(); }
 
     public void load() { request("load", "", null); }
-    public void reopen() { suspended = false; minecraft.setScreen(this); }
+    public void reopen() { suspended = false; net.minecraft.client.Minecraft.getInstance().setScreen(this); }
 
     private void request(String operation, String payload, Runnable next) {
         if (busy()) return;
@@ -175,7 +182,7 @@ public final class ZombiesNpcDeployScreen extends Screen {
             page = 0; scroll = 0; npcScroll = npcIndex; rebuildWidgets();
         }, canEdit() && draft.npcs().size() < 128);
         button(tr("delete_npc"), 12, bottom - 20, leftWidth, () -> {
-            draft.npcs().remove(npcIndex); npcIndex = Math.min(Math.max(0, npcIndex - 1), draft.npcs().size() - 1);
+            String removed=value(npc(),"id","");draft.npcs().remove(npcIndex);if(workspaceDelete!=null)workspaceDelete.accept(removed); npcIndex = Math.min(Math.max(0, npcIndex - 1), draft.npcs().size() - 1);
             clampSelection(); scroll = 0; rebuildWidgets();
         }, canEdit() && npc() != null);
     }
@@ -187,11 +194,11 @@ public final class ZombiesNpcDeployScreen extends Screen {
             rows.add((x,y,w)->labels.add(new Label(tr("player_skin.current")+name,x,y+6,w)));
             rowButton("player_skin.resource",()->{appearance.remove("playerSkin");rebuildWidgets();});
         }else text("skin",appearance,"skin","minecraft:textures/entity/player/wide/steve.png");
-        rowButton("player_skin.open",()->minecraft.setScreen(new ZombiesNpcSkinScreen(this,result->{appearance.add("playerSkin",ZombiesNpcRepository.GSON.toJsonTree(result));rebuildWidgets();})));
+        rowButton("player_skin.open",()->net.minecraft.client.Minecraft.getInstance().setScreen(new ZombiesNpcSkinScreen(this,result->{appearance.add("playerSkin",ZombiesNpcRepository.GSON.toJsonTree(result));rebuildWidgets();})));
     }
     private void basic() {
         JsonObject npc = npc();
-        text("id", value(npc, "id", ""), next -> draft.renameNpc(npc, next));
+        text("id", value(npc, "id", ""), next -> {String old=value(npc,"id","");draft.renameNpc(npc,next);if(workspaceRename!=null)workspaceRename.accept(old,next);});
         JsonObject appearance = npc.getAsJsonObject("appearance");
         text("name", appearance, "name", "");
         text("chat_name", appearance, "chatName", "");
@@ -199,6 +206,9 @@ public final class ZombiesNpcDeployScreen extends Screen {
         color("text_color", appearance, "textColor");
         skin(appearance);
         choice("pose", appearance, "pose", List.of("STANDING", "SITTING", "LYING", "GROUND_SITTING", "SUPINE", "KNEELING"), "STANDING", "pose.");
+        bool("present",appearance,"present",true);
+        if(savePerson!=null)rowButton("library.save",savePerson);
+        if(choosePerson!=null)rowButton("library.choose",choosePerson);
         bool("alive", appearance, "alive", true);
         bool("invulnerable", appearance, "invulnerable", true);
         combat(appearance);
@@ -235,11 +245,11 @@ public final class ZombiesNpcDeployScreen extends Screen {
         if (rule() == null) { heading("no_rules"); return; }
         JsonObject rule = rule();
         text("rule_id", value(rule, "id", ""), next -> draft.renameRule(npc(), rule, next));
-        selection("trigger", value(rule, "trigger", "INTERACT"), List.of("INTERACT", "AUTO"), "trigger.", selected -> {
+        selection("trigger", value(rule, "trigger", "INTERACT"), List.of("INTERACT", "AUTO", "INITIAL"), "trigger.", selected -> {
             if (selected.equals("AUTO") && ZombiesNpcGraphDraft.usesActor(rule)) {
                 message = tr("graph.error.actor"); return;
             }
-            rule.addProperty("trigger", selected); rebuildWidgets();
+            draft.setTrigger(npc(),rule,selected); rebuildWidgets();
         });
         text("min_wave", rule, "minWave", "0");
         text("action_interval", rule, "actionIntervalSeconds", "1");
@@ -364,7 +374,7 @@ public final class ZombiesNpcDeployScreen extends Screen {
                 var stack = inventory.getItem(slot);
                 if (!stack.isEmpty()) entries.add(new ZombiesNpcStackPickerScreen.Entry(stack.copy(), stack.save(new CompoundTag()).toString(), com.cdp.codpattern.client.zombies.ZombiesGunNames.display(stack).getString(), stack.getCount()));
             }
-            minecraft.setScreen(new ZombiesNpcStackPickerScreen(this, tr("inventory_picker"), entries, selected -> {
+            net.minecraft.client.Minecraft.getInstance().setScreen(new ZombiesNpcStackPickerScreen(this, tr("inventory_picker"), entries, selected -> {
                 target.addProperty(itemKey, selected.value()); target.addProperty(countKey, selected.count()); rebuildWidgets();
             }));
         });
@@ -397,7 +407,7 @@ public final class ZombiesNpcDeployScreen extends Screen {
                 entries.add(new ZombiesNpcStackPickerScreen.Entry(new net.minecraft.world.item.ItemStack(block.asItem()),
                         BlockStateParser.serialize(block.defaultBlockState()), block.getName().getString(), 1));
             }
-            minecraft.setScreen(new ZombiesNpcStackPickerScreen(this, tr("block_picker"), entries, selected -> {
+            net.minecraft.client.Minecraft.getInstance().setScreen(new ZombiesNpcStackPickerScreen(this, tr("block_picker"), entries, selected -> {
                 placement.addProperty("block", selected.value()); rebuildWidgets();
             }));
         });
@@ -428,6 +438,8 @@ public final class ZombiesNpcDeployScreen extends Screen {
         if (patch.has("skin")) skin(patch);
         optional(patch, "pose", "pose", new JsonPrimitive("STANDING"));
         if (patch.has("pose")) choice("pose", patch, "pose", List.of("STANDING", "SITTING", "LYING", "GROUND_SITTING", "SUPINE", "KNEELING"), "STANDING", "pose.");
+        optional(patch,"present","present",new JsonPrimitive(true));
+        if(patch.has("present"))bool("present",patch,"present",true);
         optional(patch, "alive", "alive", new JsonPrimitive(true));
         if (patch.has("alive")) bool("alive", patch, "alive", true);
         optional(patch, "invulnerable", "invulnerable", new JsonPrimitive(true));
@@ -451,7 +463,7 @@ public final class ZombiesNpcDeployScreen extends Screen {
             if(minecraft.player==null)return;
             var entries=new ArrayList<ZombiesNpcStackPickerScreen.Entry>();var inv=minecraft.player.getInventory();
             for(int i=0;i<inv.getContainerSize();i++){var stack=inv.getItem(i);if(com.tacz.guns.api.item.IGun.getIGunOrNull(stack)!=null)entries.add(new ZombiesNpcStackPickerScreen.Entry(stack.copy(),stack.save(new CompoundTag()).toString(),com.cdp.codpattern.client.zombies.ZombiesGunNames.display(stack).getString(),1));}
-            minecraft.setScreen(new ZombiesNpcStackPickerScreen(this,tr("combat.read"),entries,chosenGun->{config.addProperty("gun",chosenGun.value());rebuildWidgets();}));
+            net.minecraft.client.Minecraft.getInstance().setScreen(new ZombiesNpcStackPickerScreen(this,tr("combat.read"),entries,chosenGun->{config.addProperty("gun",chosenGun.value());rebuildWidgets();}));
         });
         if(value(config,"mode","OFF").equals("FOLLOW"))rowButton("combat.clear",()->{config.addProperty("gun","");rebuildWidgets();});
     }
@@ -517,7 +529,7 @@ public final class ZombiesNpcDeployScreen extends Screen {
             String caption = selected.isEmpty() ? tr("self") : translation.isEmpty() || selected.startsWith("#") ? selected : tr(translation + selected);
             button(caption + " ▾", x + labelWidth, y, w - labelWidth, () -> {
                 if (choices.size() > 2) {
-                    minecraft.setScreen(new ZombiesNpcChoiceScreen(this, tr(label), choices, selected,
+                    net.minecraft.client.Minecraft.getInstance().setScreen(new ZombiesNpcChoiceScreen(this, tr(label), choices, selected,
                             option -> option.isEmpty() ? tr("self") : translation.isEmpty() ? option : tr(translation + option), change));
                 } else {
                     int next = (choices.indexOf(selected) + 1) % choices.size(); change.accept(choices.get(next));
@@ -553,7 +565,7 @@ public final class ZombiesNpcDeployScreen extends Screen {
 
     private void save(Runnable next) {
         if (!canEdit()) return;
-        if(workspaceSave!=null){workspaceSave.run();return;}
+        if(workspaceSave!=null){net.minecraft.client.Minecraft.getInstance().setScreen(parent);workspaceSave.run();return;}
         try { request("save", draft.request(revision), next); }
         catch (RuntimeException failure) { message = detail(failure); }
     }
@@ -562,7 +574,7 @@ public final class ZombiesNpcDeployScreen extends Screen {
             button(tr("graph.back"), 12, height - 34, width - 24, this::returnToGraph, true);
             return;
         }
-        if(workspaceSave!=null){button("完成并返回战役画布",12,height-34,width-24,()->minecraft.setScreen(parent),true);return;}
+        if(workspaceSave!=null){int w=(width-28)/2;button("保存工作区",12,height-34,w,()->save(null),canEdit());button("完成并返回逻辑画布",16+w,height-34,w,()->net.minecraft.client.Minecraft.getInstance().setScreen(parent),true);return;}
         int w = (width - 32) / 3;
         button(tr("save"), 12, height - 60, w, () -> save(null), canEdit());
         button(tr("preview"), 16 + w, height - 60, w, () -> save(() -> request("preview", "", this::collapse)), canEdit());
@@ -571,18 +583,18 @@ public final class ZombiesNpcDeployScreen extends Screen {
         button(tr("collapse"), 16 + w, height - 34, w, this::collapse, !busy());
         button(tr("reload"), 20 + w * 2, height - 34, w, () -> confirmDiscard(this::load), !busy());
     }
-    private void collapse() { suspended = true; minecraft.setScreen(null); }
+    private void collapse() { suspended = true; net.minecraft.client.Minecraft.getInstance().setScreen(null); }
     private void confirmDiscard(Runnable next) {
         if (draft == null || !draft.dirty()) { next.run(); return; }
-        minecraft.setScreen(new ConfirmScreen(confirmed -> {
-            minecraft.setScreen(this); if (confirmed) next.run();
+        net.minecraft.client.Minecraft.getInstance().setScreen(new ConfirmScreen(confirmed -> {
+            net.minecraft.client.Minecraft.getInstance().setScreen(this); if (confirmed) next.run();
         }, Component.literal(tr("unsaved")), Component.literal(tr("discard_warning")), Component.literal(tr("discard")), Component.literal(tr("continue_editing"))));
     }
     @Override public void onClose() {
         if (graphReturn != null) { returnToGraph(); return; }
-        if(workspaceSave!=null){minecraft.setScreen(parent);return;}
+        if(workspaceSave!=null){net.minecraft.client.Minecraft.getInstance().setScreen(parent);return;}
         if (busy()) return;
-        confirmDiscard(() -> { ZombiesDeployClientActionHandler.clearNpcEditor(this); minecraft.setScreen(parent); });
+        confirmDiscard(() -> { ZombiesDeployClientActionHandler.clearNpcEditor(this); net.minecraft.client.Minecraft.getInstance().setScreen(parent); });
     }
     @Override public boolean mouseScrolled(double x, double y, double delta) {
         if (busy() || delta == 0 || draft == null) return true;
@@ -624,17 +636,19 @@ public final class ZombiesNpcDeployScreen extends Screen {
         super.render(graphics, mouseX, mouseY, partialTick);
         if (mouseY >= height - 82 && mouseY < height - 65 && !message.isBlank()) graphics.renderTooltip(font, Component.literal(message), mouseX, mouseY);
     }
+    void workspaceParent(Screen parent){this.parent=parent;}
     void openGraph() {
+        if(workspaceMode()&&parent instanceof ZombiesNpcGraphScreen){net.minecraft.client.Minecraft.getInstance().setScreen(parent);return;}
         if (npc() == null) { message = tr("empty"); return; }
         if (graphScreen == null) graphScreen = new ZombiesNpcGraphScreen(this);
-        minecraft.setScreen(graphScreen);
+        net.minecraft.client.Minecraft.getInstance().setScreen(graphScreen);
     }
     boolean workspaceMode(){return workspaceSave!=null;}
     ZombiesNpcEditorDraft graphDraft() { return draft; }
     JsonObject graphNpc() { return npc(); }
     JsonObject graphRule() { return rule(); }
     boolean graphEditable() { return canEdit(); }
-    List<String> graphEvents(){return events;}
+    List<String> graphEvents(){return workspaceEvents==null?events:workspaceEvents.get();}
     List<Integer> graphBarriers() { return barriers; }
     String graphMessage() { return message; }
     int graphNpcIndex() { return npcIndex; }
@@ -644,13 +658,13 @@ public final class ZombiesNpcDeployScreen extends Screen {
     void graphEdit(ZombiesNpcGraphScreen graph, JsonObject action) {
         looseActionEditing = action != null && draft.looseNodes().asList().stream().anyMatch(e -> e.getAsJsonObject().get("action") == action);
         graphReturn = graph; graphAction = action; page = action == null ? 1 : 2; scroll = 0;
-        minecraft.setScreen(this);
+        net.minecraft.client.Minecraft.getInstance().setScreen(this);
     }
     private void returnToGraph() {
-        var graph = graphReturn; graphReturn = null; graphAction = null; looseActionEditing = false; page = 0; scroll = 0;
-        minecraft.setScreen(graph);
+        var graph = graphReturn;graph.nativePropertiesClosed(); graphReturn = null; graphAction = null; looseActionEditing = false; page = 0; scroll = 0;
+        net.minecraft.client.Minecraft.getInstance().setScreen(graph);
     }
-    void graphBack() { page = 0; scroll = 0; minecraft.setScreen(this); }
+    void graphBack() { page = 0; scroll = 0; net.minecraft.client.Minecraft.getInstance().setScreen(this); }
     void workspaceNode(String npc,String rule,String node){for(int i=0;i<draft.npcs().size();i++)if(value(draft.npcs().get(i).getAsJsonObject(),"id","").equals(npc)){npcIndex=i;var rules=draft.npcs().get(i).getAsJsonObject().getAsJsonArray("rules");for(int r=0;r<rules.size();r++)if(value(rules.get(r).getAsJsonObject(),"id","").equals(rule)){ruleIndex=r;break;}break;}openGraph();}
     private static String detail(Throwable failure) {
         Throwable cause = failure;

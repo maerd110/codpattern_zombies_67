@@ -20,7 +20,13 @@ public final class ZombiesNpcEditorDraft {
     public JsonObject options(){return data;}
     public JsonArray looseNodes() { if(!data.has("looseNodes"))data.add("looseNodes",new JsonArray()); return data.getAsJsonArray("looseNodes"); }
     public JsonArray npcs() { return data.getAsJsonArray("npcs"); }
-    public ZombiesNpcConfig validated() { return ZombiesNpcRepository.GSON.fromJson(data, ZombiesNpcConfig.class); }
+    public ZombiesNpcConfig validated() { return ZombiesNpcDraftValidation.parse(data); }
+    public void setTrigger(JsonObject npc,JsonObject rule,String trigger){
+        if(trigger.equals("INITIAL"))for(var value:npc.getAsJsonArray("rules")){var other=value.getAsJsonObject();if(other!=rule&&other.has("trigger")&&other.get("trigger").getAsString().equals("INITIAL"))throw new IllegalArgumentException("当前 NPC 已有生成前初始化规则，请切换到 "+other.get("id").getAsString());}
+        if(trigger.equals("INITIAL")){var candidate=rule.deepCopy();ZombiesNpcGraphDraft.initializeEntry(candidate);ZombiesNpcDraftValidation.checkTrigger(npc.get("id").getAsString(),candidate,trigger);ZombiesNpcGraphDraft.initializeEntry(rule);}else ZombiesNpcDraftValidation.checkTrigger(npc.get("id").getAsString(),rule,trigger);
+        if(!trigger.equals("INITIAL")&&rule.has("graph"))for(var n:ZombiesNpcGraphDraft.nodes(rule)){var node=n.getAsJsonObject();if(ZombiesNpcGraphDraft.initializedEntry(node)){if(!node.get("onFalse").getAsString().isBlank())throw new IllegalArgumentException("入口已连接不满足分支，请先断开该分支再切换触发方式");node.remove("initialization");node.remove("condition");}}
+        rule.addProperty("trigger",trigger);
+    }
     public String request(String revision) {
         JsonObject result = new JsonObject();
         result.addProperty("revision", revision);

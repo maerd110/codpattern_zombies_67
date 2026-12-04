@@ -87,6 +87,7 @@ public final class ZombiesNpcEntity extends PathfinderMob {
         if(!level().isClientSide)combat.tick();
     }
 
+    ZombiesNpcConfig.Appearance snapshotAppearance(){return new ZombiesNpcConfig.Appearance(getName().getString(),skin(),ZombiesNpcConfig.Pose.values()[basePosture()],storyAlive(),new ZombiesNpcConfig.Position(getX(),getY(),getZ(),getYRot()),isInvulnerable(),chatName,nameColor,textColor,combat.settings());}
     void apply(ZombiesNpcConfig.Appearance appearance) {
         if (appearance.name() != null) {
             setCustomName(net.minecraft.network.chat.Component.literal(appearance.name()));

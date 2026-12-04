@@ -1,0 +1,42 @@
+package com.cdp.codpattern.app.zombies.npc;
+
+import com.cdp.codpattern.app.zombies.campaign.*;
+import com.cdp.codpattern.app.zombies.model.ZombiesGamePhase;
+import com.cdp.codpattern.app.zombies.scenario.*;
+import com.google.gson.*;
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.*;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.AABB;
+import net.minecraftforge.gametest.*;
+import java.nio.file.*;
+import java.util.*;
+
+@GameTestHolder("codpattern_npc")
+@PrefixGameTestTemplate(false)
+public final class CampaignEntryAndWorkspaceGameTests {
+    private static JsonObject definition(CampaignGameTests.Fixture f){var d=CampaignStore.GSON.toJsonTree(CampaignStore.definition(f.server)).getAsJsonObject();d.getAsJsonArray("events").asList().clear();return d;}
+    private static ZombiesNpcEditorDraft npc(BlockPos pos,String id){var d=new ZombiesNpcEditorDraft(ZombiesNpcConfig.empty());var n=d.addNpc(new ZombiesNpcConfig.Position(pos.getX(),pos.getY(),pos.getZ(),0));n.addProperty("id",id);return d;}
+    @GameTest(template="empty",batch="campaign",timeoutTicks=100)
+    public static void entrySideConditionsSetPresenceBeforePublishingAndContinueDialogueAfterwards(GameTestHelper h)throws Exception{
+        for(boolean passed:List.of(true,false))try(var f=new CampaignGameTests.Fixture(h)){
+            var d=npc(f.a.getMapArea().pos1().offset(2,1,2),"guide");var n=d.npcs().get(0).getAsJsonObject();var rule=d.addRule(n);rule.getAsJsonArray("actions").get(0).getAsJsonObject().addProperty("text","初始化后的肯定分支对话");d.setTrigger(n,rule,"INITIAL");var entry=ZombiesNpcGraphDraft.nodes(rule).get(0).getAsJsonObject();String yes=entry.get("next").getAsString();var yesNode=ZombiesNpcGraphDraft.find(rule,yes);var negative=new JsonObject();negative.addProperty("kind","DIALOGUE");negative.addProperty("text","初始化后的否定分支后续动作");var no=ZombiesNpcGraphDraft.add(rule,ZombiesNpcGraph.Type.ACTION,240,200,negative);no.addProperty("next",yesNode.get("next").getAsString());entry.addProperty("onFalse",no.get("id").getAsString());entry.add("condition",CampaignStore.GSON.toJsonTree(new ZombiesNpcGraph.Condition(ZombiesNpcGraph.Match.ALL,List.of(new ZombiesNpcGraph.Test(ZombiesNpcGraph.TestKind.NPC_STATE,0,passed?"alive":"dead",1,"guide",false)))));var appearance=new JsonObject();appearance.addProperty("present",true);appearance.addProperty("alive",true);entry.getAsJsonObject("initialization").add("whenTrue",appearance);
+            ZombiesNpcRepository.save(ZombiesNpcRepository.path(f.server,f.a.getMapName()),d.validated());var def=definition(f);CampaignStore.atomic(f.definition,def.toString());f.join(f.a,f.owner);CampaignRuntime.launch(f.owner,"story","",-1);
+            var entities=f.a.getServerLevel().getEntitiesOfClass(ZombiesNpcEntity.class,new AABB(f.a.getMapArea().pos1(),f.a.getMapArea().pos2()).inflate(3));h.assertTrue(entities.stream().anyMatch(e->e.getName().getString().equals("npc_1"))==passed,"entry state is applied before any entity is published");var s=CampaignRuntime.session(f.a);String selected=passed?yes:no.get("id").getAsString(),other=passed?no.get("id").getAsString():yes;String key=CampaignCanvasRuntime.key(f.a,"guide",rule.get("id").getAsString(),selected);h.assertTrue(!CampaignRuntime.object(s.world,"signals").has(key),"continuation is queued until after initial entity publication");
+            String save=CampaignRuntime.str(s.saves.get(f.owner.getUUID()),"id");CampaignRuntime.end(f.owner);CampaignRuntime.launch(f.owner,"story",save,-1);f.a.phase=ZombiesGamePhase.WAVE_ACTIVE;f.a.npcRuntime().tick(1);s=CampaignRuntime.session(f.a);h.assertTrue(CampaignRuntime.str(CampaignRuntime.object(s.world,"signals"),key).equals("done")&&!CampaignRuntime.object(s.world,"signals").has(CampaignCanvasRuntime.key(f.a,"guide",rule.get("id").getAsString(),other)),"only selected dialogue continuation executes, including after checkpoint resume");h.assertTrue(f.a.npcRuntime().isRuleComplete("guide."+rule.get("id").getAsString()),"ordinary END completes initialized rule");
+        }h.succeed();
+    }
+    @GameTest(template="empty",batch="campaign",timeoutTicks=100)
+    public static void stableRevisionsAndConservativeThreeWayMergeKeepRealConflicts(GameTestHelper h){
+        var a=JsonParser.parseString("{\"layout\":{\"a\":1,\"b\":2.0},\"name\":\"same\"}");var b=JsonParser.parseString("{\"name\":\"same\",\"layout\":{\"b\":2,\"a\":1.0}}");h.assertTrue(CampaignStore.revision(a).equals(CampaignStore.revision(b)),"field ordering and numeric formatting cannot create false revision conflicts");
+        var base=JsonParser.parseString("{\"npcs\":[{\"id\":\"a\",\"name\":\"A\"},{\"id\":\"b\",\"name\":\"B\"}]}");var current=base.deepCopy();current.getAsJsonObject().getAsJsonArray("npcs").get(0).getAsJsonObject().addProperty("name","remote");var local=base.deepCopy();local.getAsJsonObject().getAsJsonArray("npcs").get(1).getAsJsonObject().addProperty("name","local");var merged=CampaignWorkspaceVersions.merge(base,current,local,"地图");h.assertTrue(merged.toString().contains("remote")&&merged.toString().contains("local"),"independent NPC edits merge");local.getAsJsonObject().getAsJsonArray("npcs").get(0).getAsJsonObject().addProperty("name","different");try{CampaignWorkspaceVersions.merge(base,current,local,"地图");throw new AssertionError("same-field conflict overwritten");}catch(IllegalArgumentException expected){h.assertTrue(expected.getMessage().contains("同一项")&&expected.getMessage().contains("name"),"real conflict identifies exact field");}h.succeed();
+    }
+    @GameTest(template="empty",batch="campaign",timeoutTicks=100)
+    public static void actualWorkspaceMergesOtherPageAndRejectsConflictingFieldWithoutWrites(GameTestHelper h)throws Exception{try(var f=new CampaignGameTests.Fixture(h)){
+        CampaignStore.atomic(f.definition,definition(f).toString());f.owner.setItemInHand(InteractionHand.MAIN_HAND,new ItemStack(com.cdp.codpattern.app.zombies.bootstrap.ZombiesItemRegister.ZOMBIES_DEPLOY_TOOL.get()));var loaded=CampaignCanvasService.perform(f.owner,"canvas_load","{}");h.assertTrue(!loaded.has("error"),"workspace loads");
+        var remote=definition(f);remote.getAsJsonArray("campaigns").get(0).getAsJsonObject().addProperty("name","另一个页面的名称");CampaignStore.atomic(f.definition,remote.toString());ZombiesNpcRepository.save(ZombiesNpcRepository.path(f.server,f.a.getMapName()),npc(f.a.getMapArea().pos1().offset(2,1,2),"remote_guide").validated());ZombiesScenarioRepository.save(ZombiesScenarioRepository.path(f.server,f.a.getMapName()),new ZombiesScenarioConfig(1,null,List.of(),List.of(),List.of(new ZombiesScenarioConfig.MapEvent("weather","下雨",true,0,"",List.of(),ZombiesScenarioConfig.Weather.RAIN,null))));
+        var local=loaded.getAsJsonObject("config");local.getAsJsonArray("collections").get(0).getAsJsonObject().addProperty("description","本地修改收藏说明");loaded.getAsJsonObject("maps").getAsJsonObject(f.a.getMapName()).add("config",npc(f.a.getMapArea().pos1().offset(4,1,2),"local_guide").options());var q=new JsonObject();for(String field:List.of("config","maps","revision","workspace"))q.add(field,loaded.get(field));var saved=CampaignCanvasService.perform(f.owner,"canvas_save",q.toString());h.assertTrue(!saved.has("error"),"unrelated edits save without forcing reload: "+saved);h.assertTrue(saved.getAsJsonObject("config").toString().contains("另一个页面的名称")&&saved.getAsJsonObject("config").toString().contains("本地修改收藏说明")&&ZombiesNpcRepository.load(ZombiesNpcRepository.path(f.server,f.a.getMapName())).npcs().size()==2&&saved.getAsJsonObject("maps").getAsJsonObject(f.a.getMapName()).getAsJsonObject("scenario").getAsJsonArray("events").size()==1,"campaign, both NPC additions, and external map event are all retained");
+        var changed=definition(f);changed.getAsJsonArray("campaigns").get(0).getAsJsonObject().addProperty("name","远程再次改名");CampaignStore.atomic(f.definition,changed.toString());saved.getAsJsonObject("config").getAsJsonArray("campaigns").get(0).getAsJsonObject().addProperty("name","本地再次改名");for(String field:List.of("config","maps","revision","workspace"))q.add(field,saved.get(field));String before=Files.readString(f.definition);var conflict=CampaignCanvasService.perform(f.owner,"canvas_save",q.toString());h.assertTrue(conflict.has("error")&&conflict.get("error").getAsString().contains("同一项")&&Files.readString(f.definition).equals(before),"same-field edits remain blocked without partial writes");
+    }h.succeed();}
+}

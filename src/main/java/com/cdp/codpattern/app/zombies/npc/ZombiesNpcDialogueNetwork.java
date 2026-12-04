@@ -34,12 +34,12 @@ public final class ZombiesNpcDialogueNetwork {
         public static Selection decode(FriendlyByteBuf b){return new Selection(b.readUUID(),b.readUtf(64));}
     }
     public record EditorRequest(UUID token,String map,String operation,String payload){
-        public void encode(FriendlyByteBuf b){b.writeUUID(token);b.writeUtf(map,256);b.writeUtf(operation,16);ZombiesNpcEditorWire.write(b,payload,true);}
-        public static EditorRequest decode(FriendlyByteBuf b){return new EditorRequest(b.readUUID(),b.readUtf(256),b.readUtf(16),ZombiesNpcEditorWire.read(b,true));}
+        public void encode(FriendlyByteBuf b){b.writeUUID(token);b.writeUtf(map,256);b.writeUtf(operation,64);ZombiesNpcEditorWire.write(b,payload,true);}
+        public static EditorRequest decode(FriendlyByteBuf b){return new EditorRequest(b.readUUID(),b.readUtf(256),b.readUtf(64),ZombiesNpcEditorWire.read(b,true));}
     }
     public record EditorFragment(UUID token,String map,String operation,int index,int total,byte[] bytes){
-        public void encode(FriendlyByteBuf b){b.writeUUID(token);b.writeUtf(map,256);b.writeUtf(operation,16);b.writeVarInt(index);b.writeVarInt(total);b.writeByteArray(bytes);}
-        public static EditorFragment decode(FriendlyByteBuf b){return new EditorFragment(b.readUUID(),b.readUtf(256),b.readUtf(16),b.readVarInt(),b.readVarInt(),b.readByteArray(28000));}
+        public void encode(FriendlyByteBuf b){b.writeUUID(token);b.writeUtf(map,256);b.writeUtf(operation,64);b.writeVarInt(index);b.writeVarInt(total);b.writeByteArray(bytes);}
+        public static EditorFragment decode(FriendlyByteBuf b){return new EditorFragment(b.readUUID(),b.readUtf(256),b.readUtf(64),b.readVarInt(),b.readVarInt(),b.readByteArray(28000));}
     }
     public record EditorReply(UUID token,String payload){
         public void encode(FriendlyByteBuf b){b.writeUUID(token);ZombiesNpcEditorWire.write(b,payload,false);}
@@ -49,7 +49,7 @@ public final class ZombiesNpcDialogueNetwork {
     private static void reply(ServerPlayer player,EditorRequest packet){Object result=packet.operation().startsWith("canvas_")?com.cdp.codpattern.app.zombies.campaign.CampaignCanvasService.perform(player,packet.operation(),packet.payload()):packet.operation().startsWith("camp_")?com.cdp.codpattern.app.zombies.campaign.CampaignService.perform(player,packet.operation(),packet.payload()):packet.operation().startsWith("config_")?com.cdp.codpattern.app.zombies.deploy.ZombiesRulesEditorService.perform(player,packet.map(),packet.operation(),packet.payload()):com.cdp.codpattern.app.zombies.scenario.ZombiesScenarioEditorService.perform(player,packet.map(),packet.operation(),packet.payload());if(player.connection!=null)channel.send(PacketDistributor.PLAYER.with(()->player),new EditorReply(packet.token(),ZombiesNpcRepository.GSON.toJson(result)));}
     public static void install() {
         if(channel!=null)return;
-        channel=NetworkRegistry.newSimpleChannel(new ResourceLocation(ZombiesAddonConstants.MOD_ID,"npc_dialogue"),()->"12","12"::equals,"12"::equals);
+        channel=NetworkRegistry.newSimpleChannel(new ResourceLocation(ZombiesAddonConstants.MOD_ID,"npc_dialogue"),()->"17","17"::equals,"17"::equals);
         channel.messageBuilder(View.class,0,NetworkDirection.PLAY_TO_CLIENT).encoder(View::encode).decoder(View::decode)
                 .consumerMainThread((packet,ctx)->{ModeClientActionHandlers.dispatch(CLIENT_ACTION,packet);ctx.get().setPacketHandled(true);}).add();
         channel.messageBuilder(Selection.class,1,NetworkDirection.PLAY_TO_SERVER).encoder(Selection::encode).decoder(Selection::decode)
@@ -62,6 +62,7 @@ public final class ZombiesNpcDialogueNetwork {
         channel.messageBuilder(EditorReply.class,3,NetworkDirection.PLAY_TO_CLIENT).encoder(EditorReply::encode).decoder(EditorReply::decode)
                 .consumerMainThread((packet,ctx)->{ModeClientActionHandlers.dispatch("codpattern:zombies_scenario_editor",packet);ctx.get().setPacketHandled(true);}).add();
     }
+    public static void pushCampaignStatus(ServerPlayer player){if(channel==null||player.connection==null)return;try{var response=com.cdp.codpattern.app.zombies.campaign.CampaignService.perform(player,"camp_poll","{}");channel.send(PacketDistributor.PLAYER.with(()->player),new EditorReply(UUID.randomUUID(),ZombiesNpcRepository.GSON.toJson(response)));}catch(RuntimeException failure){com.mojang.logging.LogUtils.getLogger().warn("Could not deliver campaign status to {}",player.getUUID(),failure);}}
     public static void send(ServerPlayer player,View view){if(channel!=null && player.connection!=null)channel.send(PacketDistributor.PLAYER.with(()->player),view);}
     public static void select(UUID token,String option){channel.sendToServer(new Selection(token,option));}
 }

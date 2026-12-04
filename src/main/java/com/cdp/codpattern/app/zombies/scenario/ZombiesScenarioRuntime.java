@@ -92,9 +92,11 @@ public final class ZombiesScenarioRuntime {
         var task=config.tasks().stream().filter(t->t.id().equals(id)).findFirst().orElse(null);if(task!=null){taskText=task.text();taskDone.add(id);return;}
         var event=config.events().stream().filter(e->e.id().equals(id)).findFirst().orElseThrow(()->new IllegalArgumentException("未知地图事件："+id));
         if(completed.contains(id)||failed.contains(id))return;
+        if(!com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.ready(map,com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.mapEventKey(map,id),null))return;
         try {
         ZombiesSceneSnapshots.apply(map,event.regions());
         if(event.weather()!=null)weather=event.weather();if(event.time()!=null)time=event.time();completed.add(id);
+        com.cdp.codpattern.app.zombies.campaign.CampaignCanvasRuntime.mapEventReached(map,id);
         for(var player:map.npcPlayers()){environmentPlayers.put(player.getUUID(),player);sendEnvironment(player,false);}
         }catch(RuntimeException failure){
             failed.add(id);

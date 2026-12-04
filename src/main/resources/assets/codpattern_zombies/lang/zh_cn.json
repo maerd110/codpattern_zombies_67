@@ -652,6 +652,11 @@
     "key.codpattern.zombies.campaign": "个人主页与战役存档",
     "gui.codpattern.zombies.npc.kind.CAMPAIGN": "触发战役事件",
     "gui.codpattern.zombies.npc.campaign_event": "战役事件内部编号",
-    "gui.codpattern.zombies.npc.graph.test.CAMPAIGN_STATE": "战役重要状态",
-    "gui.codpattern.zombies.npc.graph.test.CAMPAIGN_ITEM": "存档剧情仓库"
+    "gui.codpattern.zombies.npc.graph.test.CAMPAIGN_STATE": "重要节点",
+    "gui.codpattern.zombies.npc.graph.test.CAMPAIGN_ITEM": "存档剧情仓库",
+  "gui.codpattern.zombies.npc.present": "是否出现",
+  "gui.codpattern.zombies.npc.library.save": "保存此 NPC 到人物列表",
+  "gui.codpattern.zombies.npc.library.choose": "本关 NPC / 复用已保存人物",
+  "gui.codpattern.zombies.npc.trigger.INITIAL": "生成前初始化",
+  "gui.codpattern.zombies.npc.graph.test.NPC_STATE": "NPC 生死 / 是否出现"
 }

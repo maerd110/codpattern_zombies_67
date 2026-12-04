@@ -41,7 +41,7 @@ public final class ZombiesMysteryBoxWorldRenderer {
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc.level;
         Camera camera = event.getCamera();
-        String room = ClientMatchState.roomContextName();
+        String room = com.cdp.codpattern.client.zombies.ClientZombiesState.currentRoomKey();
         if (level == null || camera == null || room == null || room.isBlank()) return;
         Vec3 cameraPos = camera.getPosition();
         PoseStack pose = event.getPoseStack();

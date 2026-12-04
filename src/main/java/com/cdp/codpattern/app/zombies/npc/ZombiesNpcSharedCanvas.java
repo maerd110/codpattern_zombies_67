@@ -6,13 +6,16 @@ import java.util.*;
 /** Map-wide authoring view. Local execution edges and rule-completion dependencies stay distinct. */
 public final class ZombiesNpcSharedCanvas {
     private ZombiesNpcSharedCanvas() { }
-    public record Flow(int npcIndex, int ruleIndex, JsonObject npc, JsonObject rule) {
-        public String key() { return npc.get("id").getAsString() + "." + rule.get("id").getAsString(); }
+    public record Flow(int npcIndex, int ruleIndex, JsonObject npc, JsonObject rule,String scope) {
+        public Flow(int npcIndex,int ruleIndex,JsonObject npc,JsonObject rule){this(npcIndex,ruleIndex,npc,rule,"");}
+        public String localKey(){return npc.get("id").getAsString()+"."+rule.get("id").getAsString();}
+        public String key() { return (scope.isBlank()?"":scope+"::")+localKey(); }
         public List<JsonObject> nodes() { return ZombiesNpcGraphDraft.nodes(rule).asList().stream().map(JsonElement::getAsJsonObject).toList(); }
         public JsonObject entry() { return nodes().stream().filter(n -> n.get("type").getAsString().equals("ENTRY")).findFirst().orElseThrow(); }
     }
-    public record Ref(Flow flow, JsonObject node) {
-        public String key() { return (flow==null?"_loose":flow.key()) + "/" + node.get("id").getAsString(); }
+    public record Ref(Flow flow, JsonObject node,String scope) {
+        public Ref(Flow flow,JsonObject node){this(flow,node,flow==null?"":flow.scope());}
+        public String key() { return (flow==null?(scope.isBlank()?"":scope+"::")+"_loose":flow.key()) + "/" + node.get("id").getAsString(); }
     }
     public static JsonObject looseRule(ZombiesNpcEditorDraft draft){var r=new JsonObject();var g=new JsonObject();g.add("nodes",draft.looseNodes());r.add("graph",g);return r;}
     public static JsonObject completion(Flow f){return f.nodes().stream().filter(n->n.get("type").getAsString().equals("END")&&(!n.has("complete")||n.get("complete").getAsBoolean())).findFirst().orElse(null);}
@@ -40,7 +43,7 @@ public final class ZombiesNpcSharedCanvas {
         ZombiesNpcGraphDraft.connect(from.flow()==null?looseRule(draft):from.flow().rule(),from.node().get("id").getAsString(),port,to.node().get("id").getAsString());return to;
     }
     public static void connectCondition(String source,JsonObject target){
-        String type=target.get("type").getAsString();if(!Set.of("BRANCH","AWAIT").contains(type))throw new IllegalArgumentException("请选择条件分支或等待条件节点");
+        source=localKey(source);String type=target.get("type").getAsString();if(!Set.of("BRANCH","AWAIT").contains(type))throw new IllegalArgumentException("请选择条件分支或等待条件节点");
         var tests=target.getAsJsonObject("condition").getAsJsonArray("tests");
         for(var e:tests){var t=e.getAsJsonObject();if(t.get("kind").getAsString().equals("RULE_DONE")&&t.get("reference").getAsString().equals(source))return;}
         for(var e:tests){var t=e.getAsJsonObject();if(t.get("kind").getAsString().equals("RULE_DONE")&&t.get("reference").getAsString().isBlank()){t.addProperty("reference",source);return;}}
@@ -85,9 +88,10 @@ public final class ZombiesNpcSharedCanvas {
             bottom = flow.nodes().stream().mapToDouble(n -> n.get("y").getAsDouble() + height(n)).max().orElse(bottom);
         }
     }
-    public static Flow find(ZombiesNpcEditorDraft draft, String key) { return flows(draft).stream().filter(f -> f.key().equals(key)).findFirst().orElse(null); }
+    public static String localKey(String key){int i=key.indexOf("::");return i<0?key:key.substring(i+2);}
+    public static Flow find(ZombiesNpcEditorDraft draft, String key) { String local=localKey(key);return flows(draft).stream().filter(f -> f.localKey().equals(local)).findFirst().orElse(null); }
     public static void connect(ZombiesNpcEditorDraft draft, String predecessor, String successor) {
-        var from = find(draft, predecessor); var to = find(draft, successor);
+        predecessor=localKey(predecessor);successor=localKey(successor);var from = find(draft, predecessor); var to = find(draft, successor);
         if (from == null || to == null) throw new IllegalArgumentException("找不到要连接的规则");
         Map<String, Flow> byKey = new HashMap<>(); flows(draft).forEach(f -> byKey.put(f.key(), f));
         if (dependsOn(predecessor, successor, byKey, new HashSet<>())) throw new IllegalArgumentException("跨规则连线会形成循环依赖");
@@ -101,10 +105,10 @@ public final class ZombiesNpcSharedCanvas {
         return false;
     }
     public static void unlink(ZombiesNpcEditorDraft draft, String predecessor, String successor) {
-        var to = find(draft, successor); if (to != null) to.rule().getAsJsonArray("requires").remove(new JsonPrimitive(predecessor));
+        var to = find(draft, successor); if (to != null) to.rule().getAsJsonArray("requires").remove(new JsonPrimitive(localKey(predecessor)));
     }
     public static void unlinkOutgoing(ZombiesNpcEditorDraft draft, String predecessor) {
-        for (var flow : flows(draft)) flow.rule().getAsJsonArray("requires").remove(new JsonPrimitive(predecessor));
+        for (var flow : flows(draft)) flow.rule().getAsJsonArray("requires").remove(new JsonPrimitive(localKey(predecessor)));
     }
     public static void delete(ZombiesNpcEditorDraft draft, String key) {
         var flow = find(draft, key); if (flow == null) return;

@@ -652,6 +652,11 @@
     "key.codpattern.zombies.campaign": "Profile and campaign saves",
     "gui.codpattern.zombies.npc.kind.CAMPAIGN": "Campaign event",
     "gui.codpattern.zombies.npc.campaign_event": "Campaign event ID",
-    "gui.codpattern.zombies.npc.graph.test.CAMPAIGN_STATE": "Campaign state",
-    "gui.codpattern.zombies.npc.graph.test.CAMPAIGN_ITEM": "Story warehouse item"
+    "gui.codpattern.zombies.npc.graph.test.CAMPAIGN_STATE": "Story milestone",
+    "gui.codpattern.zombies.npc.graph.test.CAMPAIGN_ITEM": "Story warehouse item",
+  "gui.codpattern.zombies.npc.present": "Present in map",
+  "gui.codpattern.zombies.npc.library.save": "Save NPC to character library",
+  "gui.codpattern.zombies.npc.library.choose": "Local NPCs / reuse character",
+  "gui.codpattern.zombies.npc.trigger.INITIAL": "Before NPC spawn",
+  "gui.codpattern.zombies.npc.graph.test.NPC_STATE": "NPC life / presence state"
 }

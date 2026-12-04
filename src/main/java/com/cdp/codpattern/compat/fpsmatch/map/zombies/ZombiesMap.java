@@ -320,6 +320,7 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
     @Override
     public void tick() {
         if (recoveryBlocked()) return;
+        com.cdp.codpattern.app.zombies.campaign.CampaignLobby.tick(this);
         if (runtimeState.phase() == ZombiesGamePhase.START_VOTE) {
             startVoteService.tickVoteSession();
         }
@@ -342,11 +343,13 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
 
     @Override
     public void startGame() {
+        if(com.cdp.codpattern.app.zombies.campaign.CampaignLobby.requestSelection(this))return;
         if (!com.cdp.codpattern.config.storage.ServerMapStorage.canUse(getGameType())) return;
         startGame(survivorPlayerIds());
     }
 
     private void startGame(Collection<UUID> memberSnapshot) {
+        if(com.cdp.codpattern.app.zombies.campaign.CampaignLobby.blocksStart(this)){lifecycleRuntime.cancelStartVote();com.cdp.codpattern.app.zombies.campaign.CampaignLobby.requestSelection(this);markRoomListDirty();return;}
         if (recoveryBlocked()) return;
         com.cdp.codpattern.app.zombies.campaign.CampaignRuntime.prepare(this);
         MinecraftServer server = getServerLevel().getServer();
@@ -597,6 +600,7 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
         connectionStateService.markOnline(playerId);
         readyService.initializeReadyState(player);
         startVoteService.onPlayerJoined(playerId);
+        com.cdp.codpattern.app.zombies.campaign.CampaignLobby.joined(this,player);
         markRosterDirty();
     }
 
@@ -643,6 +647,7 @@ public class ZombiesMap extends BaseMap implements EndTeleportMap<ZombiesMap>, c
         connectionStateService.markLeft(playerId);
         startVoteService.onSnapshotMemberLeft(playerId);
         super.leave(player);
+        com.cdp.codpattern.app.zombies.campaign.CampaignLobby.tick(this);
         if (survivorPlayers().isEmpty() && runtimeState.phase().isRoundRunning()) {
             resetGame();
         }

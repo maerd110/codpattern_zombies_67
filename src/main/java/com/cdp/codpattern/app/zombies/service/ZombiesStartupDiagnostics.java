@@ -17,7 +17,7 @@ public final class ZombiesStartupDiagnostics {
         var messages = new ArrayList<String>();
         for (Throwable current = failure; current != null && seen.add(current); current = current.getCause()) {
             String message = current.getMessage();
-            if (message != null && !message.isBlank() && !messages.contains(message)) messages.add(message);
+            if (message != null && !message.isBlank() && !message.startsWith("Failed to invoke constructor") && !messages.contains(message)) messages.add(message);
         }
         return messages.isEmpty() ? failure.getClass().getSimpleName() : String.join(" → ", messages);
     }

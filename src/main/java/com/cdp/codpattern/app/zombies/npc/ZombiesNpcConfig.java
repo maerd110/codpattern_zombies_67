@@ -23,6 +23,7 @@ public record ZombiesNpcConfig(int version, List<Npc> npcs, List<ZombiesNpcGraph
         for (Npc npc : npcs) {
             requireId(npc.id());
             if (!keys.add(npc.id())) throw new IllegalArgumentException("Duplicate NPC " + npc.id());
+            if(npc.rules().stream().filter(r->r.trigger()==Trigger.INITIAL).count()>1)throw new IllegalArgumentException("每个 NPC 只能有一条生成前初始化规则");
             Set<String> rules = new java.util.HashSet<>();
             for (Rule rule : npc.rules()) {
                 requireId(rule.id());
@@ -40,8 +41,9 @@ public record ZombiesNpcConfig(int version, List<Npc> npcs, List<ZombiesNpcGraph
             }
             if (rule.graph() != null) for (var node : rule.graph().nodes()) for (var condition : node.conditions()) for (var test : condition.tests()) {
                 if (test.kind() == ZombiesNpcGraph.TestKind.RULE_DONE && !ruleKeys.contains(test.reference())) throw new IllegalArgumentException("条件引用未知规则：" + test.reference());
+                if (test.kind() == ZombiesNpcGraph.TestKind.NPC_STATE && !test.reference().startsWith("actor:") && !keys.contains(test.reference())) throw new IllegalArgumentException("条件引用未知 NPC：" + test.reference());
                 if (test.kind() == ZombiesNpcGraph.TestKind.NPC_ALIVE && !keys.contains(test.reference())) throw new IllegalArgumentException("条件引用未知 NPC：" + test.reference());
-                if (rule.trigger() == Trigger.AUTO && (test.kind() == ZombiesNpcGraph.TestKind.ITEM_ACTOR || test.kind() == ZombiesNpcGraph.TestKind.CAMPAIGN_ITEM)) throw new IllegalArgumentException("交互玩家物品条件只能用于玩家交互入口");
+                if (rule.trigger() != Trigger.INTERACT && (test.kind() == ZombiesNpcGraph.TestKind.ITEM_ACTOR || test.kind() == ZombiesNpcGraph.TestKind.CAMPAIGN_ITEM)) throw new IllegalArgumentException("交互玩家物品条件只能用于玩家交互入口");
             }
         }
         Set<String> reachable = new java.util.HashSet<>();
@@ -62,7 +64,7 @@ public record ZombiesNpcConfig(int version, List<Npc> npcs, List<ZombiesNpcGraph
     }
 
     public enum Pose { STANDING, SITTING, LYING, GROUND_SITTING, SUPINE, KNEELING }
-    public enum Trigger { INTERACT, AUTO }
+    public enum Trigger { INTERACT, AUTO, INITIAL }
     public enum Kind { NPC, DIALOGUE, TAKE_ITEM, GIVE_ITEM, SET_BLOCK, OPEN_BARRIER, MAP_EVENT, CAMPAIGN }
 
     public record Position(double x, double y, double z, float yaw) {
@@ -81,7 +83,8 @@ public record ZombiesNpcConfig(int version, List<Npc> npcs, List<ZombiesNpcGraph
         }
     }
     public record Appearance(String name, String skin, Pose pose, Boolean alive, Position position, Boolean invulnerable,
-                             String chatName, String nameColor, String textColor, Combat combat, ZombiesNpcPlayerSkin playerSkin) {
+                             String chatName, String nameColor, String textColor, Combat combat, ZombiesNpcPlayerSkin playerSkin, Boolean present) {
+        public Appearance(String name,String skin,Pose pose,Boolean alive,Position position,Boolean invulnerable,String chatName,String nameColor,String textColor,Combat combat,ZombiesNpcPlayerSkin playerSkin){this(name,skin,pose,alive,position,invulnerable,chatName,nameColor,textColor,combat,playerSkin,null);}
         public Appearance(String name,String skin,Pose pose,Boolean alive,Position position,Boolean invulnerable,String chatName,String nameColor,String textColor,Combat combat){this(name,skin,pose,alive,position,invulnerable,chatName,nameColor,textColor,combat,null);}
         public Appearance(String name,String skin,Pose pose,Boolean alive,Position position,Boolean invulnerable,String chatName,String nameColor,String textColor){this(name,skin,pose,alive,position,invulnerable,chatName,nameColor,textColor,null);}
         public Appearance(String name, String skin, Pose pose, Boolean alive, Position position, Boolean invulnerable) {
@@ -121,6 +124,21 @@ public record ZombiesNpcConfig(int version, List<Npc> npcs, List<ZombiesNpcGraph
         }
         public Rule {
             intervalTicks(actionIntervalSeconds);
+            if(trigger==Trigger.INITIAL){
+                if(graph==null || minWave!=0 || openedBarriers!=null&&!openedBarriers.isEmpty() || requires!=null&&!requires.isEmpty() || requiredItem!=null&&!requiredItem.isBlank())throw new IllegalArgumentException("生成前入口的判断请设置在入口侧边栏，不使用波次或交互门槛");
+                if(graph.entry().initialization()!=null){
+                    for(var condition:graph.entry().conditions())for(var test:condition.tests())if(!List.of(ZombiesNpcGraph.TestKind.NPC_STATE,ZombiesNpcGraph.TestKind.NPC_ALIVE,ZombiesNpcGraph.TestKind.CAMPAIGN_STATE).contains(test.kind()))throw new IllegalArgumentException("生成前入口只能检查 NPC 状态或重要节点");
+                    if(graph.nodes().stream().anyMatch(n->n.outputs().contains(graph.entry().id())))throw new IllegalArgumentException("初始化后续流程不能返回生成前入口");
+                    if(graph.nodes().stream().anyMatch(n->n.type()==ZombiesNpcGraph.Type.CHOICE||n.type()==ZombiesNpcGraph.Type.INTERACT)||graph.actions().stream().anyMatch(a->a.kind()==Kind.GIVE_ITEM||a.kind()==Kind.TAKE_ITEM))throw new IllegalArgumentException("生成后可继续聊天、等待和地图动作；玩家选择及物品交收请使用玩家交互规则");
+                }else{
+                for(var node:graph.nodes()){
+                    if(!List.of(ZombiesNpcGraph.Type.ENTRY,ZombiesNpcGraph.Type.BRANCH,ZombiesNpcGraph.Type.ACTION,ZombiesNpcGraph.Type.END).contains(node.type()) || node.type()==ZombiesNpcGraph.Type.ACTION&&node.action().kind()!=Kind.NPC)throw new IllegalArgumentException("生成前初始化仅支持条件分支、改变 NPC 设置和结束");
+                    if(node.type()==ZombiesNpcGraph.Type.END&&!node.complete())throw new IllegalArgumentException("生成前初始化必须结束并完成");
+                    for(var condition:node.conditions())for(var test:condition.tests())if(!List.of(ZombiesNpcGraph.TestKind.NPC_STATE,ZombiesNpcGraph.TestKind.NPC_ALIVE,ZombiesNpcGraph.TestKind.CAMPAIGN_STATE).contains(test.kind()))throw new IllegalArgumentException("生成前条件只检查 NPC 状态和重要节点");
+                }
+                }
+            }
+            if(graph!=null&&trigger!=Trigger.INITIAL&&graph.nodes().stream().anyMatch(n->n.initialization()!=null))throw new IllegalArgumentException("初始化入口请使用生成前初始化触发方式");
             requiredItem = requiredItem == null ? "" : requiredItem;
             if (requiredCount == null) requiredCount = 1;
             if (requiredCount < 1 || requiredCount > 2304) throw new IllegalArgumentException("Invalid item condition count");

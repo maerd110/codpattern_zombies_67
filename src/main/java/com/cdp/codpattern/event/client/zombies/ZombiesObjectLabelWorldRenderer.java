@@ -98,7 +98,7 @@ public final class ZombiesObjectLabelWorldRenderer {
         Minecraft minecraft = Minecraft.getInstance();
         ClientLevel level = minecraft.level;
         Camera camera = event.getCamera();
-        String roomKey = ClientMatchState.roomContextName();
+        String roomKey = com.cdp.codpattern.client.zombies.ClientZombiesState.currentRoomKey();
         if (minecraft.player == null
                 || level == null
                 || camera == null

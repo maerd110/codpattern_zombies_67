@@ -44,7 +44,7 @@ public final class ZombiesNpcEditorService {
                     if (!revision(current).equals(request.get("revision").getAsString())) {
                         throw new IllegalArgumentException("gui.codpattern.zombies.npc.error.conflict");
                     }
-                    var candidate = ZombiesNpcRepository.GSON.fromJson(request.get("config"), ZombiesNpcConfig.class);
+                    var candidate = ZombiesNpcDraftValidation.parse(mapName,request.getAsJsonObject("config"));
                     if (candidate == null) throw new IllegalArgumentException("Empty NPC editor request");
                     map.npcRuntime().validate(candidate);
                     // Prepare the response before writing so oversized edits fail without changing the file.
@@ -62,7 +62,7 @@ public final class ZombiesNpcEditorService {
             ZombiesNpcEditorWire.checkResponse(ZombiesNpcRepository.GSON.toJson(response));
             return response;
         } catch (Exception failure) {
-            String message = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
+            String message = com.cdp.codpattern.app.zombies.service.ZombiesStartupDiagnostics.reason(failure);
             // Errors preserve the client's working copy. Refresh is an explicit operation.
             return new Snapshot(mapName, "", null, List.of(), map != null && map.currentPhase() == ZombiesGamePhase.WAITING, "", message);
         }

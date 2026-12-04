@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Random;
 import java.util.random.RandomGenerator;
 import java.util.function.Supplier;
 
@@ -19,10 +20,10 @@ public final class ZombiesMysteryBoxOfferService {
     private Supplier<ZombiesWeaponRulesConfig> weaponRulesSupplier = ZombiesWeaponRulesConfig::defaults;
     private final RandomGenerator random;
 
-    public ZombiesMysteryBoxOfferService() { this(ZombiesMysteryBoxRepository::getConfig, RandomGenerator.getDefault()); }
+    public ZombiesMysteryBoxOfferService() { this(ZombiesMysteryBoxRepository::getConfig, null); }
     public ZombiesMysteryBoxOfferService(Supplier<ZombiesMysteryBoxConfig> configSupplier, RandomGenerator random) {
         this.configSupplier = configSupplier == null ? ZombiesMysteryBoxRepository::getConfig : configSupplier;
-        this.random = random == null ? RandomGenerator.getDefault() : random;
+        this.random = random == null ? new Random() : random;
     }
 
     /** v1 constructor: rarity damage is resolved from weapon_rules.json. */
@@ -68,7 +69,7 @@ public final class ZombiesMysteryBoxOfferService {
         int count = Math.max(0, frameCount);
         List<String> pool = new ArrayList<>(eligibleGunIds());
         if (count == 0 || pool.isEmpty()) return List.of();
-        Collections.shuffle(pool, new java.util.Random(random.nextLong()));
+        Collections.shuffle(pool, new Random(random.nextLong()));
         List<String> result = new ArrayList<>(count);
         String finalId = Objects.requireNonNullElse(finalGunId, "").trim();
         for (String id : pool) { if (result.size() >= count - 1) break; if (!id.equals(finalId) || pool.size() < count) result.add(id); }

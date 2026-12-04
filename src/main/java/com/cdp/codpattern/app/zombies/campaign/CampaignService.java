@@ -24,12 +24,15 @@ public final class CampaignService {
                     if(operation.equals("camp_config")){
                         if(CampaignRuntime.maps().stream().anyMatch(m->m.getServerLevel().getServer()==p.getServer()&&m.currentPhase()!=com.cdp.codpattern.app.zombies.model.ZombiesGamePhase.WAITING))throw new IllegalArgumentException("请先结束僵尸对局再修改战役配置");
                         if(!CampaignStore.revision(def).equals(CampaignRuntime.str(q,"revision")))throw new IllegalArgumentException("配置已被其他部署者修改，请重新读取");
-                        var candidate=CampaignStore.GSON.fromJson(q.get("config"),CampaignDefinition.class);validate(p,candidate);
+                        var candidate=CampaignDefinition.parseDraft(q.getAsJsonObject("config"));validate(p,candidate);
                         var test=new JsonObject();test.add("config",CampaignStore.GSON.toJsonTree(candidate));ZombiesNpcEditorWire.checkResponse(test.toString());
                         CampaignStore.atomic(CampaignStore.definitions(p.getServer()),CampaignStore.GSON.toJson(candidate));def=candidate;response.addProperty("notice","战役配置已保存；新启动的对局使用新配置");
                     }
                     response.addProperty("view","editor");response.add("config",CampaignStore.GSON.toJsonTree(def));response.addProperty("revision",CampaignStore.revision(def));var maps=new JsonArray();CampaignRuntime.maps().forEach(m->maps.add(m.getMapName()));response.add("maps",maps);
                 }
+                case "camp_lobby"->{if(CampaignLobby.room(p)==null&&CampaignRuntime.room(p)==null)throw new IllegalArgumentException("已离开战役房间");home(p,response);response.addProperty("view","lobby");}
+                case "camp_lobby_launch"->{CampaignLobby.launch(p,q);home(p,response);}
+                case "camp_transfer"->{CampaignLobby.transfer(p,CampaignRuntime.str(q,"instance"),UUID.fromString(CampaignRuntime.str(q,"target")));home(p,response);if(CampaignLobby.room(p)!=null)response.addProperty("view","lobby");}
                 case "camp_launch"->{CampaignRuntime.launch(p,CampaignRuntime.str(q,"campaign"),CampaignRuntime.str(q,"save"),q.has("index")?q.get("index").getAsInt():-1);home(p,response);}
                 case "camp_keep"->{CampaignRuntime.keep(p,q.get("keep").getAsBoolean());home(p,response);}
                 case "camp_next"->{CampaignRuntime.next(p);home(p,response);}
@@ -53,6 +56,8 @@ public final class CampaignService {
         validate(p,def,Map.of());
     }
     public static void validate(ServerPlayer p,CampaignDefinition def,Map<String,ZombiesNpcConfig> pending){
+        for(var entry:def.items())if(!entry.item().isBlank())CampaignItemBindings.specification(def,entry.id());
+        for(var entry:def.collections())if(!entry.item().isBlank()&&!com.cdp.codpattern.app.zombies.item.ZombiesRequiredItem.parse(entry.item()).valid())throw new IllegalArgumentException("收藏物品数据无效："+entry.name());
         var validatedMaps=new HashMap<String,ZombiesNpcConfig>();
         for(var c:def.campaigns())for(var chapter:c.chapters()){
             var map=CampaignRuntime.maps().stream().filter(m->m.getMapName().equals(chapter.map())&&m.getServerLevel().getServer()==p.getServer()).findFirst().orElseThrow(()->new IllegalArgumentException("未部署章节地图："+chapter.map()));
@@ -64,9 +69,9 @@ public final class CampaignService {
         def.canvas().validateNodes(def,validatedMaps);
     }
     private static void publicDefinition(ServerPlayer p,JsonObject out){var d=CampaignStore.definition(p.getServer());out.add("campaigns",CampaignStore.GSON.toJsonTree(d.campaigns()));out.add("itemNames",CampaignStore.GSON.toJsonTree(d.items()));out.add("collectionNames",CampaignStore.GSON.toJsonTree(d.collections()));}
-    private static void home(ServerPlayer p,JsonObject out){out.addProperty("view","home");publicDefinition(p,out);var a=CampaignStore.get(p.getServer()).account(p.getUUID());out.addProperty("public",a.get("public").getAsBoolean());var saves=new JsonArray();for(var entry:a.getAsJsonObject("saves").entrySet()){var save=entry.getValue().getAsJsonObject();var row=new JsonObject();row.addProperty("id",entry.getKey());row.addProperty("name",CampaignRuntime.str(save,"name"));row.addProperty("campaign",CampaignRuntime.str(save,"campaign"));row.add("point",CampaignStore.tip(save).deepCopy());row.getAsJsonObject("point").remove("world");row.getAsJsonObject("point").remove("local");row.getAsJsonObject("point").remove("items");saves.add(row);}out.add("saves",saves);
+    private static void home(ServerPlayer p,JsonObject out){out.addProperty("view","home");publicDefinition(p,out);var a=CampaignStore.get(p.getServer()).account(p.getUUID());out.addProperty("public",a.get("public").getAsBoolean());var saves=new JsonArray();for(var entry:a.getAsJsonObject("saves").entrySet()){var save=entry.getValue().getAsJsonObject();var row=new JsonObject();row.addProperty("id",entry.getKey());row.addProperty("revision",CampaignStore.revision(save));row.addProperty("name",CampaignRuntime.str(save,"name"));row.addProperty("campaign",CampaignRuntime.str(save,"campaign"));row.add("point",CampaignStore.tip(save).deepCopy());row.getAsJsonObject("point").remove("world");row.getAsJsonObject("point").remove("local");row.getAsJsonObject("point").remove("items");saves.add(row);}out.add("saves",saves);
         out.add("people",CampaignStore.get(p.getServer()).publicProfiles());status(p,out);
     }
-    private static void status(ServerPlayer p,JsonObject out){var s=CampaignRuntime.room(p);if(s==null)return;var r=new JsonObject();r.addProperty("instance",s.instance.toString());r.addProperty("chapter",s.definition.chapter(s.chapter).name());r.addProperty("host",s.host.equals(p.getUUID()));r.addProperty("keep",s.keep.contains(p.getUUID()));r.addProperty("finished",s.settled);r.addProperty("error",s.saveError);r.add("items",s.inventories.getOrDefault(p.getUUID(),new JsonObject()).deepCopy());out.add("room",r);}
+    private static void status(ServerPlayer p,JsonObject out){var lobby=CampaignLobby.view(p);if(lobby.size()>0)out.add("lobby",lobby);var s=CampaignRuntime.room(p);if(s==null)return;var r=new JsonObject();r.addProperty("instance",s.instance.toString());r.addProperty("roomKey",new com.cdp.codpattern.app.match.model.RoomId(s.map.getGameType(),s.map.getMapName()).encode());r.addProperty("chapter",s.definition.chapter(s.chapter).name());r.addProperty("host",s.host.equals(p.getUUID()));r.add("members",CampaignLobby.members(s.map,s.host));r.addProperty("hasNext",!s.definition.next(s.campaign,s.chapter).isBlank());r.addProperty("keep",s.keep.contains(p.getUUID()));r.addProperty("finished",s.settled);r.addProperty("error",s.saveError);r.add("items",s.inventories.getOrDefault(p.getUUID(),new JsonObject()).deepCopy());out.add("room",r);}
     public static void clear(){LAST.clear();}
 }

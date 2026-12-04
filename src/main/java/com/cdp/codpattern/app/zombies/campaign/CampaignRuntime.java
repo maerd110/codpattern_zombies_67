@@ -26,7 +26,8 @@ public final class CampaignRuntime {
         public final Set<String> events=new HashSet<>();
         public final Set<String> rewards=new HashSet<>();
         public final ZombiesMap map;
-        public boolean started,settled,failed;
+        public boolean started,settled,failed,continuationOffered,transitionQueued;
+        public long nextVoteAt;
         public String saveError="";
         public String pendingCheckpoint="";
         public boolean pendingFinished;
@@ -58,6 +59,7 @@ public final class CampaignRuntime {
         p.sendSystemMessage(Component.literal("本局采用统一剧情历史；打开个人主页可选择保留这条路线，原存档不会被覆盖。"));
     }
     public static void launch(ServerPlayer owner,String campaign,String saveId,int replayIndex){
+        CampaignLobby.authorizeLaunch(owner,campaign);
         if(room(owner)!=null&&room(owner).map.currentPhase().isRoundRunning())throw new IllegalArgumentException("请结束当前对局后再选择存档");
         var def=CampaignStore.definition(owner.getServer());var c=def.campaign(campaign);if(c.chapters().isEmpty())throw new IllegalArgumentException("战役还没有章节");
         JsonObject save=saveId.isBlank()?freshSave(campaign,c.chapters().get(0).id()):CampaignStore.get(owner.getServer()).save(owner.getUUID(),saveId);
@@ -68,17 +70,21 @@ public final class CampaignRuntime {
         if(previous!=null&&previous.currentPhase()!=ZombiesGamePhase.WAITING)throw new IllegalArgumentException("请先结束当前对局");
         var party=previous==null?List.of(owner):previous.npcPlayers();if(party.size()>4)throw new IllegalArgumentException("队伍超过四人");
         var s=new Session(target,owner.getUUID(),def,campaign,chapter,point,save);
-        transfer(previous,target,party);SESSIONS.put(target,s);for(var p:party)addMember(s,p);
-        target.campaignStartGame();if(!s.started||session(target)!=s||!target.currentPhase().isRoundRunning()){SESSIONS.remove(target);throw new IllegalArgumentException("关卡未能启动，请检查部署校验；存档未改变");}
+        SESSIONS.put(target,s);
+        try{transfer(previous,target,party);for(var p:party)addMember(s,p);target.campaignStartGame();if(!s.started||session(target)!=s||!target.currentPhase().isRoundRunning())throw new IllegalArgumentException("关卡未能启动，请检查部署校验；存档未改变");if(previous!=null)CampaignLobby.remove(previous);CampaignLobby.remove(target);}
+        catch(RuntimeException e){SESSIONS.remove(target,s);for(var p:party)CampaignLobby.joined(target,p);throw e;}
     }
     private static ZombiesMap target(MinecraftServer server,String map){var m=maps().stream().filter(v->v.getServerLevel().getServer()==server&&v.getMapName().equals(map)).findFirst().orElseThrow(()->new IllegalArgumentException("章节地图尚未部署："+map));if(m.currentPhase()!=ZombiesGamePhase.WAITING)throw new IllegalArgumentException("该地图正在使用，请稍后再试");return m;}
     private static void transfer(ZombiesMap previous,ZombiesMap next,List<ServerPlayer> party){if(previous!=next&& !next.npcPlayers().isEmpty())throw new IllegalArgumentException("目标地图已有其他队伍");for(var p:party){if(previous!=null&&previous!=next)previous.leave(p);if(previous!=next)next.campaignJoin(p);}}
+    public static String actorState(ZombiesMap map,String id){var s=session(map);return s==null?"":str(object(s.world,"actors"),id);}
+    public static boolean prepareNpcs(ZombiesMap map){var s=session(map);if(s==null)return false;applyActors(s);if(str(s.base,"chapter").equals(s.chapter)&&!s.base.get("finished").getAsBoolean()&&s.base.has("local")){map.npcRuntime().restoreCampaign(s.base.getAsJsonObject("local"));return true;}return false;}
+    public static void captureCanvasActors(Session s){captureActors(s);}
     /** Called after starter equipment has been applied. Story warehouses never enter vanilla inventory. */
     public static void started(ZombiesMap map){var s=session(map);if(s==null)return;s.started=true;for(var p:online(s))addMember(s,p);
         if(str(s.base,"chapter").equals(s.chapter)&&!s.base.get("finished").getAsBoolean()){
-            if(s.base.has("local")){var local=s.base.getAsJsonObject("local");if(local.has("barriers"))for(var group:local.getAsJsonArray("barriers"))map.openNpcBarrier(group.getAsInt());map.npcRuntime().restoreCampaign(local);map.scenarioRuntime().restoreCampaign(local);map.campaignWave(s.base.has("wave")?s.base.get("wave").getAsInt():1);}
+            if(s.base.has("local")){var local=s.base.getAsJsonObject("local");if(local.has("barriers"))for(var group:local.getAsJsonArray("barriers"))map.openNpcBarrier(group.getAsInt());map.scenarioRuntime().restoreCampaign(local);map.campaignWave(s.base.has("wave")?s.base.get("wave").getAsInt():1);}
         }
-        applyActors(s);checkpoint(s,"chapter_start",false,true);
+        captureActors(s);checkpoint(s,"chapter_start",false,true);
     }
     public static void tick(ZombiesMap map){var s=session(map);if(s==null||!s.started)return;
         var players=online(s);for(var p:players)addMember(s,p);
@@ -87,7 +93,8 @@ public final class CampaignRuntime {
             if(map.getMapTeams().getJoinedPlayersWithSpec().isEmpty()||(s.settled||s.failed)&&now-s.emptySince>=1200){map.resetGame();SESSIONS.remove(map);return;}
         }else s.emptySince=-1;
         if(players.stream().noneMatch(p->p.getUUID().equals(s.host))){players.stream().min(Comparator.comparingInt((ServerPlayer p)->p.latency).thenComparing(p->p.getUUID().toString())).ifPresent(p->{s.host=p.getUUID();s.keep.add(s.host);map.sendNpcDialogue(Component.literal("房主已移交给 "+p.getName().getString()+"，剧情路线保持不变。"));});}
-        if(s.settled||s.failed)return;
+        if(s.failed)return;
+        if(s.settled){if(!s.continuationOffered&&map.getServerLevel().getGameTime()>=s.nextVoteAt&&!players.isEmpty()&&!CampaignVotes.active(map))offerContinuation(s);return;}
         if(!map.currentPhase().isRoundRunning())return;
         if(!s.pendingCheckpoint.isBlank()){commitPending(s);if(s.failed||s.settled)return;}
         captureActors(s);
@@ -96,10 +103,12 @@ public final class CampaignRuntime {
         }
         if(!s.pendingCheckpoint.isBlank())commitPending(s);
     }
+    /** Post-chapter decisions continue independently of combat/map maintenance. */
+    public static void tickPostgame(MinecraftServer server){for(var s:List.copyOf(SESSIONS.values()))if(s.map.getServerLevel().getServer()==server&&s.started&&s.settled&&!s.failed&&!s.continuationOffered&&s.map.getServerLevel().getGameTime()>=s.nextVoteAt&&!online(s).isEmpty()&&!CampaignVotes.active(s.map))offerContinuation(s);}
     private static void commitPending(Session s){if(s.map.currentPhase()!=ZombiesGamePhase.INTERMISSION&&s.map.currentPhase()!=ZombiesGamePhase.OPENING_COUNTDOWN&&s.map.currentPhase()!=ZombiesGamePhase.VICTORY)return;try{checkpoint(s,s.pendingCheckpoint,s.pendingFinished,false);s.pendingCheckpoint="";if(s.pendingFinished)complete(s);s.pendingFinished=false;}catch(RuntimeException e){s.failed=true;s.saveError=e.getMessage();s.map.sendNpcDialogue(Component.literal("安全检查点未保存："+e.getMessage()+"；可在个人主页重试。"));}}
     private static boolean eligible(Session s,CampaignDefinition.Event e){return (e.state().isBlank()||str(object(s.world,"states"),e.state()).equals(e.equalsValue()))&&CampaignCanvasRuntime.ready(s.map,"event:"+e.id(),null);}
-    public static boolean state(ZombiesMap map,String key,String expected){var s=session(map);return s!=null&&str(object(s.world,"states"),key).equals(expected);}
-    public static boolean item(ZombiesMap map,ServerPlayer actor,String key,int amount){var s=session(map);return s!=null&&actor!=null&&s.inventories.containsKey(actor.getUUID())&&count(s.inventories.get(actor.getUUID()),key)>=amount;}
+    public static boolean state(ZombiesMap map,String key,String expected){var s=session(map);return s!=null&&CampaignMilestones.value(s,key).equals(expected);}
+    public static boolean item(ZombiesMap map,ServerPlayer actor,String key,int amount){var s=session(map);return s!=null&&actor!=null&&s.inventories.containsKey(actor.getUUID())&&count(s.inventories.get(actor.getUUID()),key.startsWith("item:")?key.substring(5):key)>=amount;}
     private static int count(JsonObject items,String key){return items.has(key)?items.get(key).getAsInt():0;}
     public static void canvasActors(Session s){applyActors(s);}
     public static void canvasEffect(Session s,CampaignDefinition.Effect f,ServerPlayer actor){
@@ -113,7 +122,7 @@ public final class CampaignRuntime {
         }
     }
     public static String task(ZombiesMap map){var s=session(map);if(s==null)return "";String id=str(s.world,"activeTask");var entry=s.definition.tasks().stream().filter(t->t.id().equals(id)).findFirst().orElse(null);return entry==null?"":entry.description().isBlank()?entry.name():entry.description();}
-    public static void event(ZombiesMap map,String id,ServerPlayer actor){var s=session(map);if(s==null)throw new IllegalArgumentException("请先从战役主页启动对局");if(s.settled||s.failed)throw new IllegalArgumentException("当前战役已结束或暂停");
+    public static void event(ZombiesMap map,String id,ServerPlayer actor){var s=session(map);if(s==null)throw new IllegalArgumentException("请先由房主选择战役存档并开始对局");if(s.settled||s.failed)throw new IllegalArgumentException("当前战役已结束或暂停");
         var e=s.definition.events().stream().filter(v->v.id().equals(id)&&v.chapter().equals(s.chapter)).findFirst().orElseThrow(()->new IllegalArgumentException("当前章节没有该战役事件："+id));if(s.events.contains(id))return;if(!(e.state().isBlank()||str(object(s.world,"states"),e.state()).equals(e.equalsValue()))||!CampaignCanvasRuntime.ready(map,"event:"+e.id(),actor))throw new IllegalArgumentException("战役事件前置条件尚未满足");
         captureActors(s);var oldWorld=s.world.deepCopy();var oldInventories=new LinkedHashMap<UUID,JsonObject>();s.inventories.forEach((p,i)->oldInventories.put(p,i.deepCopy()));var oldRewards=new HashSet<>(s.rewards);
         String checkpoint="";boolean finish=false;
@@ -132,7 +141,7 @@ public final class CampaignRuntime {
         }
         }catch(RuntimeException error){s.world=oldWorld;s.inventories.clear();s.inventories.putAll(oldInventories);s.rewards.clear();s.rewards.addAll(oldRewards);s.events.remove(id);applyActors(s);throw error;}
     }
-    private static void captureActors(Session s){var bindings=s.definition.chapter(s.chapter).actors();var alive=s.map.npcRuntime().campaignActors();for(var pair:bindings.entrySet())if(alive.containsKey(pair.getKey())&&!str(object(s.world,"actors"),pair.getValue()).equals("hidden"))object(s.world,"actors").addProperty(pair.getValue(),alive.get(pair.getKey())?"alive":"dead");}
+    private static void captureActors(Session s){var bindings=s.definition.chapter(s.chapter).actors();var alive=s.map.npcRuntime().campaignActorStates();for(var pair:bindings.entrySet())if(alive.containsKey(pair.getKey()))object(s.world,"actors").addProperty(pair.getValue(),alive.get(pair.getKey()));}
     private static void applyActors(Session s){var bindings=s.definition.chapter(s.chapter).actors();for(var pair:bindings.entrySet()){String value=str(object(s.world,"actors"),pair.getValue());if(!value.isBlank())s.map.npcRuntime().campaignActor(pair.getKey(),value);}}
     public static void checkpoint(Session s,String name,boolean finished,boolean entry){
         for(var player:online(s))addMember(s,player);
@@ -155,16 +164,18 @@ public final class CampaignRuntime {
         }catch(RuntimeException error){s.saveError="保存失败：已保留原安全检查点";throw error;}
     }
     public static void victory(ZombiesMap map){var s=session(map);if(s==null||s.settled||s.failed)return;try{checkpoint(s,"chapter_end",true,false);complete(s);}catch(RuntimeException e){s.failed=true;map.sendNpcDialogue(Component.literal("通关结果暂未保存："+e.getMessage()+"。请保留房间并在个人主页重试保存。"));}}
-    private static void complete(Session s){s.settled=true;s.map.sendNpcDialogue(Component.literal("章节已完成，在线队员已获得结算收益。房主可从战役主页带队前往下一关。"));}
-    public static void next(ServerPlayer p){var s=room(p);if(s==null||!s.host.equals(p.getUUID())||!s.settled)throw new IllegalArgumentException("需要房主在章节通关后继续");String next=s.definition.next(s.campaign,s.chapter);if(next.isBlank())throw new IllegalArgumentException("已经完成本战役");var target=s.definition.chapter(next).map().equals(s.map.getMapName())?s.map:target(p.getServer(),s.definition.chapter(next).map());var party=online(s);var source=s.saves.get(s.host);if(source==null||!CampaignStore.tip(source).get("finished").getAsBoolean())throw new IllegalArgumentException("请先保留并保存当前路线");
+    private static void complete(Session s){if(s.settled)return;s.settled=true;s.nextVoteAt=s.map.getServerLevel().getGameTime()+200;s.map.sendNpcDialogue(Component.literal("章节已完成，结果已保存。结算展示后将发起是否继续的全队投票。"));}
+    public static void offerContinuation(Session s){if(!s.settled||s.failed||s.continuationOffered)return;s.continuationOffered=true;String following=s.definition.next(s.campaign,s.chapter);if(following.isBlank()){s.map.sendNpcDialogue(Component.literal("本战役已全部完成，进度与账号收益已保存。"));QUEUE.computeIfAbsent(s.map.getServerLevel().getServer(),k->new ArrayList<>()).add(()->{var host=online(s).stream().filter(p->p.getUUID().equals(s.host)).findFirst().orElse(null);if(host!=null&&session(s.map)==s)end(host);});return;}CampaignVotes.openContinuation(s.map,"本章已完成，是否一起进入下一关「"+s.definition.chapter(following).name()+"」？",List.of(new CampaignVotes.Option("continue","继续下一关"),new CampaignVotes.Option("stop","结束本次游玩，保留存档")),choice->{var host=online(s).stream().filter(p->p.getUUID().equals(s.host)).findFirst().orElse(null);if(host==null)return;try{if(choice.equals("continue"))next(host);else QUEUE.computeIfAbsent(host.getServer(),k->new ArrayList<>()).add(()->{if(session(s.map)==s)end(host);});}catch(RuntimeException e){s.transitionQueued=false;s.continuationOffered=false;s.nextVoteAt=s.map.getServerLevel().getGameTime()+200;s.map.sendNpcDialogue(Component.literal("无法进入下一关："+e.getMessage()));}});}
+    public static void next(ServerPlayer p){var s=room(p);if(s==null||!s.host.equals(p.getUUID())||!s.settled||s.transitionQueued)throw new IllegalArgumentException("需要房主在章节通关后继续");String next=s.definition.next(s.campaign,s.chapter);if(next.isBlank())throw new IllegalArgumentException("已经完成本战役");var target=s.definition.chapter(next).map().equals(s.map.getMapName())?s.map:target(p.getServer(),s.definition.chapter(next).map());var party=online(s);var source=s.saves.get(s.host);if(source==null||!CampaignStore.tip(source).get("finished").getAsBoolean())throw new IllegalArgumentException("请先保留并保存当前路线");
+        s.transitionQueued=true;CampaignVotes.clear(s.map);
         var successor=new Session(target,s.host,s.definition,s.campaign,next,s.base,source);successor.keep.addAll(s.keep);successor.saves.putAll(s.saves);s.inventories.forEach((id,i)->successor.inventories.put(id,i.deepCopy()));
-        QUEUE.computeIfAbsent(p.getServer(),k->new ArrayList<>()).add(()->{try{if(session(s.map)!=s)throw new IllegalArgumentException("原战役房间已变化");if(target!=s.map)target(p.getServer(),s.definition.chapter(next).map());if(target!=s.map&&!target.npcPlayers().isEmpty())throw new IllegalArgumentException("下一关已被其他队伍占用，请稍后重试");s.map.resetGame();transfer(s.map,target,party);SESSIONS.remove(s.map);SESSIONS.put(target,successor);for(var player:party)addMember(successor,player);target.campaignStartGame();if(!successor.started)throw new IllegalArgumentException("下一关启动失败，可从已保存的章节结算继续");}catch(RuntimeException e){party.forEach(v->v.sendSystemMessage(Component.literal(e.getMessage())));}});
+        QUEUE.computeIfAbsent(p.getServer(),k->new ArrayList<>()).add(()->{try{if(session(s.map)!=s)throw new IllegalArgumentException("原战役房间已变化");if(target!=s.map)target(p.getServer(),s.definition.chapter(next).map());if(target!=s.map&&!target.npcPlayers().isEmpty())throw new IllegalArgumentException("下一关已被其他队伍占用，请稍后重试");s.map.resetGame();transfer(s.map,target,party);SESSIONS.remove(s.map);SESSIONS.put(target,successor);for(var player:party)addMember(successor,player);target.campaignStartGame();if(!successor.started)throw new IllegalArgumentException("下一关启动失败，可从已保存的章节结算继续");}catch(RuntimeException e){s.transitionQueued=false;s.continuationOffered=false;s.nextVoteAt=s.map.getServerLevel().getGameTime()+200;party.forEach(v->v.sendSystemMessage(Component.literal(e.getMessage())));}});
     }
     public static void keep(ServerPlayer p,boolean yes){var s=room(p);if(s==null)throw new IllegalArgumentException("当前没有战役");if(!yes&&s.host.equals(p.getUUID()))throw new IllegalArgumentException("房主必须保留当前故事路线");
         if(yes){var save=s.saves.get(p.getUUID());if(save==null)throw new IllegalArgumentException("请等待入场初始化");CampaignStore.get(p.getServer()).transaction(root->object(CampaignStore.account(root,p.getUUID()),"saves").add(str(save,"id"),save.deepCopy()));s.keep.add(p.getUUID());}else s.keep.remove(p.getUUID());}
     public static void end(ServerPlayer p){var s=room(p);if(s==null||!s.host.equals(p.getUUID()))throw new IllegalArgumentException("只有房主可以结束战役房间");s.map.resetGame();SESSIONS.remove(s.map);}
     public static void retry(ServerPlayer p){var s=room(p);if(s==null||!s.host.equals(p.getUUID()))throw new IllegalArgumentException("只有房主可以重试保存");boolean finished=s.pendingFinished||s.map.currentPhase()==ZombiesGamePhase.VICTORY||s.settled;checkpoint(s,s.pendingCheckpoint.isBlank()?"retry":s.pendingCheckpoint,finished,false);s.pendingCheckpoint="";s.pendingFinished=false;s.failed=false;if(finished)complete(s);}
     public static void drain(MinecraftServer server){for(var r:List.copyOf(QUEUE.getOrDefault(server,List.of())))r.run();QUEUE.remove(server);}
-    public static void cleanup(ZombiesMap map){CampaignVotes.clear(map);var s=session(map);if(s!=null&&!s.settled)SESSIONS.remove(map);}
-    public static void stop(MinecraftServer server){SESSIONS.entrySet().removeIf(e->e.getKey().getServerLevel().getServer()==server);QUEUE.remove(server);CampaignStore.forget(server);}
+    public static void cleanup(ZombiesMap map){CampaignVotes.clear(map);CampaignLobby.remove(map);var s=session(map);if(s!=null&&!s.settled)SESSIONS.remove(map);}
+    public static void stop(MinecraftServer server){CampaignLobby.stop(server);SESSIONS.entrySet().removeIf(e->e.getKey().getServerLevel().getServer()==server);QUEUE.remove(server);CampaignStore.forget(server);}
 }

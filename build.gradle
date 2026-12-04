@@ -510,6 +510,18 @@ repositories {
     }
 }
 
+def compatCoreJar = file(findProperty('codpatternJar') ?: "../codPattern-main/build/distributions/codpattern-main-0.9.19b/codpattern-0.9.19b.jar")
+if (!compatCoreJar.isFile()) throw new GradleException("Provide codPattern 0.9.19b with -PcodpatternJar=<path>.")
+repositories {
+    ivy {
+        name = 'localCodPattern'
+        url = compatCoreJar.parentFile.toURI()
+        patternLayout { artifact compatCoreJar.name }
+        metadataSources { artifact() }
+        content { includeVersion 'local.codpattern', 'codpattern', codpattern_version }
+    }
+}
+
 dependencies {
     if (navigationYuushya) {
         runtimeOnly fg.deobf('maven.modrinth:yuushya-townscape:3geNR8Br')
@@ -527,7 +539,7 @@ dependencies {
     }
 
     // Compile and launch against the published main mod; it remains a separate mod JAR.
-    implementation fg.deobf("maven.modrinth:cod-pattern:${codpattern_version}")
+    implementation fg.deobf("local.codpattern:codpattern:${codpattern_version}")
 }
 
 tasks.named('processResources', ProcessResources).configure {

@@ -30,13 +30,15 @@ public final class CampaignScreen extends Screen {
     public CampaignScreen(Screen parent,boolean editor){super(Component.literal(editor?"战役与跨关剧情":"个人主页 · 战役旅程"));this.parent=parent;this.editor=editor;active=this;}
     public static void disconnected(){active=null;}
     public void load(){send(editor?"camp_edit":"camp_home",new JsonObject());}
-    public void showVote(){view="vote";}
-    public void pollUpdated(){if(view.equals("vote")){if(CampaignClient.vote.size()==0){if(parent==null)minecraft.setScreen(null);else onClose();}else refresh();}else if(!editor&&view.equals("home")&&pending==null)refresh();}
+    public void showVote(){view="vote";scroll=0;refresh();}
+    public boolean authoring(){return editor;}
+    public void loadLobby(){send("camp_lobby",new JsonObject());}
+    public void pollUpdated(){if(view.equals("vote")){if(CampaignClient.vote.size()==0){if(parent==null)minecraft.setScreen(null);else onClose();}else refresh();}else if(!editor&&(view.equals("home")||view.equals("lobby"))&&pending==null)refresh();}
     public static void accept(UUID token,JsonObject response){if(active==null||!token.equals(active.pending))return;var s=active;s.pending=null;
         if(response.has("error")){s.notice=response.get("error").getAsString();s.refresh();return;}
         s.data=response;s.view=CampaignRuntime.str(response,"view");s.scroll=0;s.navigation.clear();s.notice=CampaignRuntime.str(response,"notice");
         if(s.view.equals("editor")){s.config=response.getAsJsonObject("config").deepCopy();s.revision=CampaignRuntime.str(response,"revision");s.prepareBindings();}
-        if(response.has("vote"))CampaignClient.vote=response.getAsJsonObject("vote");if(response.has("room"))CampaignClient.room=response.getAsJsonObject("room");s.refresh();
+        if(response.has("vote"))CampaignClient.vote=response.getAsJsonObject("vote");CampaignClient.updateRoomData(response);s.refresh();
     }
     private void send(String operation,JsonObject body){try{pending=CampaignClient.request(operation,body);deadline=System.currentTimeMillis()+20000;notice="正在处理…";}catch(RuntimeException e){notice=e.getMessage();pending=null;}refresh();}
     private static JsonObject body(String key,String value){var o=new JsonObject();o.addProperty(key,value);return o;}
@@ -47,43 +49,62 @@ public final class CampaignScreen extends Screen {
         int toolbar=Math.min(110,(width-112)/2);
         if(editor){button("保存战役",width-12-toolbar,35,toolbar,this::save);button("重新读取",width-20-toolbar*2,35,toolbar,()->confirmDiscard(this::load));}
         else if(!view.equals("vote")){button("我的旅程",width-20-toolbar*2,35,toolbar,this::load);button("我的收藏",width-12-toolbar,35,toolbar,()->send("camp_profile",new JsonObject()));}
-        switch(view){case "editor"->buildEditor();case "save"->buildSave();case "profile"->buildProfile();case "vote"->buildVote();default->buildHome();}
+        switch(view){case "editor"->buildEditor();case "save"->buildSave();case "saves"->buildSaveManager();case "lobby"->buildLobby();case "profile"->buildProfile();case "vote"->buildVote();default->buildHome();}
         int visible=Math.max(1,(height-112)/27);scroll=Math.max(0,Math.min(scroll,Math.max(0,rows.size()-visible)));for(int i=scroll;i<Math.min(rows.size(),scroll+visible);i++)rows.get(i).accept(72+(i-scroll)*27);
         button("关闭",width-94,height-28,82,this::onClose);
         if(rows.size()>visible)labels.add(new Label("滚轮查看其余内容 · "+(scroll+1)+" / "+rows.size(),left()+7,height-45,0xFF9CB6C6));
     }
     private void buildHome(){
-        line("战役存档记录故事路线；收藏与通关记录属于你的账号。",0xFF9CB6C6);
+        line("个人存档保存你的进度；战役由部署者制作。",0xFF9CB6C6);
         if(CampaignClient.vote.size()>0)row("参与当前剧情投票",()->{view="vote";scroll=0;refresh();});
         var r=CampaignClient.room;if(r.size()>0){
             line("当前章节："+CampaignRuntime.str(r,"chapter"),0xFF83D9BA);
             boolean keep=r.has("keep")&&r.get("keep").getAsBoolean();row((keep?"● 已保留本次路线":"保留本次故事路线")+" · 原存档保留",()->{var b=new JsonObject();b.addProperty("keep",!keep);send("camp_keep",b);});
             row("查看当前存档剧情仓库",()->{view="warehouse";navigation.add(new Level("warehouse",new JsonArray(),r.getAsJsonObject("items")));refresh();});
-            if(r.get("host").getAsBoolean()&&r.get("finished").getAsBoolean())row("带领在线队员继续下一关",()->send("camp_next",new JsonObject()));
+            if(r.get("host").getAsBoolean()){row("转让房主",this::transferHost);if(r.get("finished").getAsBoolean())line("通关后将自动发起下一关投票。",0xFFE9BD70);}
             if(r.get("host").getAsBoolean())row("结束本次战役房间",()->confirm("结束本次游玩？","将保留最近成功写入的安全检查点。",()->send("camp_end",new JsonObject())));
             if(!CampaignRuntime.str(r,"error").isBlank()){line(CampaignRuntime.str(r,"error"),0xFFEF7777);row("重试保存检查点",()->send("camp_retry",new JsonObject()));}
         }
         if(view.equals("warehouse")){rows.clear();var inventory=navigation.getLast().item();inventoryRows(inventory);return;}
+        if(CampaignClient.lobby.size()>0)row("打开战役房间 / 选择存档",this::loadLobby);
+        line("我的存档 · 已游玩的故事路线",0xFF83D9BA);
+        row("管理 / 删除我的存档",()->{view="saves";scroll=0;refresh();});
+        if(!data.has("saves")||data.getAsJsonArray("saves").isEmpty())line("暂无存档，开始游玩战役后才会创建。",0xFF9CB6C6);
         if(data.has("saves"))for(var value:data.getAsJsonArray("saves")){var s=value.getAsJsonObject();var point=s.getAsJsonObject("point");card(CampaignRuntime.str(s,"name"),chapterName(CampaignRuntime.str(point,"chapter"))+" · "+CampaignRuntime.str(point,"checkpoint"),0xFF83D9BA,()->send("camp_detail",body("save",CampaignRuntime.str(s,"id"))));}
-        line("开始新的战役",0xFFE9BD70);
-        if(data.has("campaigns"))for(var c:data.getAsJsonArray("campaigns")){var o=c.getAsJsonObject();card(CampaignRuntime.str(o,"name"),o.getAsJsonArray("chapters").size()+" 个章节 · 使用关卡统一初始装备",0xFF72B8E0,()->confirm("开始新的战役路线？","当前房间在线队员将一起前往首关。",()->{var q=body("campaign",CampaignRuntime.str(o,"id"));q.addProperty("save","");send("camp_launch",q);}));}
+        line("开始游玩请从原房间入口进入，由房主选择存档。",0xFFE9BD70);
         line("服务器成员的公开展示",0xFFBAA1E5);if(data.has("people"))for(var person:data.getAsJsonArray("people")){var o=person.getAsJsonObject();row(CampaignRuntime.str(o,"name")+" · 查看收藏架",()->send("camp_profile",body("owner",CampaignRuntime.str(o,"id"))));}
         if(data.has("public")){boolean pub=data.get("public").getAsBoolean();row("我的收藏公开展示："+(pub?"开启":"关闭"),()->{var b=new JsonObject();b.addProperty("public",!pub);send("camp_public",b);});}
     }
-    private void buildSave(){var save=data.getAsJsonObject("save");line(CampaignRuntime.str(save,"name"),0xFF83D9BA);var point=CampaignStore.tip(save);line("最近检查点："+chapterName(CampaignRuntime.str(point,"chapter"))+" / "+CampaignRuntime.str(point,"checkpoint"),0xFFBDCFD8);
+    private void buildSave(){var save=data.getAsJsonObject("save");line(CampaignRuntime.str(save,"name"),0xFF83D9BA);row("删除这份存档",()->confirmDelete(save,CampaignRuntime.str(data,"revision")));var point=CampaignStore.tip(save);line("最近检查点："+chapterName(CampaignRuntime.str(point,"chapter"))+" / "+CampaignRuntime.str(point,"checkpoint"),0xFFBDCFD8);
         field("存档名称",save,"name");row("保存名称",()->{var q=body("save",CampaignRuntime.str(save,"id"));q.addProperty("name",CampaignRuntime.str(save,"name"));q.addProperty("revision",CampaignRuntime.str(data,"revision"));send("camp_rename",q);});row("继续这份存档",()->launch(save,-1));row("查看这份存档的剧情仓库",()->{view="warehouse";navigation.add(new Level("warehouse",new JsonArray(),point.getAsJsonObject("items")));refresh();});
         line("历史章节 · 从起点回玩会建立新分支",0xFFE9BD70);var history=save.getAsJsonArray("history");for(int i=0;i<history.size();i++){var h=history.get(i).getAsJsonObject();if(!CampaignRuntime.str(h,"checkpoint").equals("chapter_start"))continue;int index=i;row(chapterName(CampaignRuntime.str(h,"chapter"))+" · 回玩",()->confirm("建立回玩分支？","原存档保留，新路线使用该章节开始时的历史。",()->launch(save,index)));}
-        row("删除这份存档",()->confirm("确定删除这份故事存档？","此操作不影响账号收藏，也不影响其他故事存档。",()->{var q=body("save",CampaignRuntime.str(save,"id"));q.addProperty("revision",CampaignRuntime.str(data,"revision"));send("camp_delete",q);}));
+
     }
+    private void buildLobby(){
+        var l=CampaignClient.lobby;var r=CampaignClient.room;
+        if(l.size()==0){if(r.size()>0){line("当前战役房间："+CampaignRuntime.str(r,"chapter"),0xFF83D9BA);if(r.get("host").getAsBoolean()){row("转让房主",this::transferHost);if(!CampaignRuntime.str(r,"error").isBlank())row("重试保存检查点",()->send("camp_retry",new JsonObject()));row("结束本次战役房间",()->confirm("结束本次游玩？","保留最近成功写入的安全检查点。",()->send("camp_end",new JsonObject())));}if(CampaignClient.vote.size()>0)row("参与当前全队投票",this::showVote);line("房主转让不会改变当前剧情路线。",0xFF9CB6C6);}else line("当前没有战役房间。",0xFF9CB6C6);return;}
+        line("房间："+CampaignRuntime.str(l,"map"),0xFF83D9BA);boolean host=l.get("host").getAsBoolean();for(var e:l.getAsJsonArray("members")){var member=e.getAsJsonObject();line((member.get("host").getAsBoolean()?"房主：":"队员：")+CampaignRuntime.str(member,"name"),member.get("host").getAsBoolean()?0xFFE9BD70:0xFF9CB6C6);}
+        if(!host){line("等待房主选择存档，全房共用同一故事路线。",0xFFE9BD70);return;}row("转让房主",this::transferHost);line("选择一份存档后，全房按这条路线开始。",0xFF9CB6C6);
+        var allowed=l.getAsJsonArray("campaigns").asList().stream().map(JsonElement::getAsString).toList();line("继续我的已有存档",0xFF83D9BA);if(data.has("saves"))for(var e:data.getAsJsonArray("saves")){var save=e.getAsJsonObject();if(allowed.contains(CampaignRuntime.str(save,"campaign")))card(CampaignRuntime.str(save,"name"),chapterName(CampaignRuntime.str(save.getAsJsonObject("point"),"chapter")),0xFF83D9BA,()->lobbyLaunch(CampaignRuntime.str(save,"campaign"),CampaignRuntime.str(save,"id"),CampaignRuntime.str(save,"revision")));}
+        line("从头开始一条新路线",0xFFE9BD70);if(data.has("campaigns"))for(var e:data.getAsJsonArray("campaigns")){var c=e.getAsJsonObject();if(allowed.contains(CampaignRuntime.str(c,"id")))card(CampaignRuntime.str(c,"name"),"开局后建立新存档 · 全房统一初始装备",0xFF72B8E0,()->lobbyLaunch(CampaignRuntime.str(c,"id"),"",""));}
+    }
+    private void lobbyLaunch(String campaign,String save,String revision){String instance=CampaignRuntime.str(CampaignClient.lobby,"instance");confirm("全房使用这条故事路线开始？","其他玩家的原存档保留，本局采用房主选择的历史。",()->{var q=body("campaign",campaign);q.addProperty("save",save);q.addProperty("revision",revision);q.addProperty("instance",instance);send("camp_lobby_launch",q);});}
+    private void transferHost(){var r=CampaignClient.lobby.size()==0?CampaignClient.room:CampaignClient.lobby;if(r.size()==0||!r.get("host").getAsBoolean())return;var members=r.getAsJsonArray("members").asList().stream().map(JsonElement::getAsJsonObject).filter(m->!m.get("host").getAsBoolean()).toList();if(members.isEmpty()){notice="房间内暂无其他在线队员。";refresh();return;}String instance=CampaignRuntime.str(r,"instance");minecraft.setScreen(new ZombiesNpcChoiceScreen(this,"选择新的房主",members.stream().map(m->CampaignRuntime.str(m,"id")).toList(),"",id->members.stream().filter(m->CampaignRuntime.str(m,"id").equals(id)).map(m->CampaignRuntime.str(m,"name")).findFirst().orElse(id),id->{var q=body("target",id);q.addProperty("instance",instance);send("camp_transfer",q);}));}
+    private void buildSaveManager(){
+        line("我的存档管理",0xFF83D9BA);line("删除个人进度会保留账号收藏及其他存档。",0xFF9CB6C6);
+        if(!data.has("saves")||data.getAsJsonArray("saves").isEmpty()){line("暂无个人存档，请从原房间入口开始游玩。",0xFF9CB6C6);return;}
+        for(var value:data.getAsJsonArray("saves")){var save=value.getAsJsonObject();row("查看 / 继续："+CampaignRuntime.str(save,"name"),()->send("camp_detail",body("save",CampaignRuntime.str(save,"id"))));row("删除："+CampaignRuntime.str(save,"name"),()->confirmDelete(save,CampaignRuntime.str(save,"revision")));}
+    }
+    private void confirmDelete(JsonObject save,String revision){confirm("删除存档「"+CampaignRuntime.str(save,"name")+"」？","将删除这条路线的进度和剧情仓库，保留账号收藏与其他存档。",()->{var q=body("save",CampaignRuntime.str(save,"id"));q.addProperty("revision",revision);send("camp_delete",q);});}
     private void inventoryRows(JsonObject inventory){line("存档剧情仓库",0xFFE9BD70);boolean empty=true;for(var pair:inventory.entrySet())if(pair.getValue().getAsInt()>0){empty=false;line(label("itemNames",pair.getKey())+" × "+pair.getValue().getAsInt(),0xFFBDCFD8);}if(empty)line("这份存档暂时没有剧情道具",0xFF9CB6C6);}
     private void launch(JsonObject save,int index){var q=body("save",CampaignRuntime.str(save,"id"));q.addProperty("campaign",CampaignRuntime.str(save,"campaign"));q.addProperty("index",index);send("camp_launch",q);}
     private void buildProfile(){line(CampaignRuntime.str(data,"name")+" 的收藏架",0xFF83D9BA);var collection=data.getAsJsonObject("collections");if(collection.size()==0)line("尚未获得纪念收藏",0xFF9CB6C6);for(var pair:collection.entrySet())card(label("collectionNames",pair.getKey()),"账号收藏 · 仅供展示",0xFFEF4444,()->{});line("亲自完成的章节",0xFFE9BD70);for(var pair:data.getAsJsonObject("completed").entrySet())line(chapterName(pair.getKey()),0xFFBDCFD8);}
-    private void buildVote(){var vote=CampaignClient.vote;if(vote.size()==0){line("本次投票已结束",0xFF9CB6C6);return;}int round=vote.get("round").getAsInt();line(round==0?"全队剧情投票":round==1?"平票 · 再投一次":"再次平票 · 由房主决定",0xFFE9BD70);for(var text:CampaignRuntime.str(vote,"text").split("\n"))line(text,0xFFBDCFD8);line(round==2?"等待房主选择并列选项":"剩余 "+vote.get("seconds").getAsInt()+" 秒 · 未投视为弃权",0xFF9CB6C6);
+    private void buildVote(){var vote=CampaignClient.vote;if(vote.size()==0){line("本次投票已结束",0xFF9CB6C6);return;}int round=vote.get("round").getAsInt();line(round==0?(vote.has("continuation")&&vote.get("continuation").getAsBoolean()?"全队投票 · 是否继续下一关":"全队剧情投票"):round==1?"平票 · 再投一次":"再次平票 · 由房主决定",0xFFE9BD70);for(var text:CampaignRuntime.str(vote,"text").split("\n"))line(text,0xFFBDCFD8);line(round==2?"等待房主选择并列选项":"剩余 "+vote.get("seconds").getAsInt()+" 秒 · 未投视为弃权",0xFF9CB6C6);
         for(var option:vote.getAsJsonArray("options")){var o=option.getAsJsonObject();String id=CampaignRuntime.str(o,"id");row((id.equals(CampaignRuntime.str(vote,"selected"))?"● ":"")+CampaignRuntime.str(o,"name"),()->{if(round==2&&!vote.get("decider").getAsBoolean())return;var q=body("token",CampaignRuntime.str(vote,"token"));q.addProperty("option",id);send("camp_vote",q);});}
     }
     private void buildEditor(){
         if(config==null){line("正在读取战役配置…",0xFF9CB6C6);return;}
-        if(navigation.isEmpty()){line("集中定义跨关身份，再在事件或 NPC 画布中引用。",0xFF9CB6C6);for(String kind:List.of("campaigns","states","actors","items","tasks","collections","events")){var list=config.getAsJsonArray(kind);card(kindName(kind),list.size()+" 个条目 · 点击进入",accent(kind),()->{navigation.add(new Level(kind,list,null));scroll=0;refresh();});}return;}
+        if(navigation.isEmpty()){line("集中定义跨关身份，再在事件或 NPC 画布中引用。",0xFF9CB6C6);for(String kind:List.of("campaigns","states","actors","items","collections")){var list=config.getAsJsonArray(kind);card(kindName(kind),list.size()+" 个条目 · 点击进入",accent(kind),()->{navigation.add(new Level(kind,list,null));scroll=0;refresh();});}return;}
         var l=navigation.getLast();line(kindName(l.kind()),accent(l.kind()));
         if(l.item()==null){row("＋ 新增"+kindName(l.kind()),()->{var item=defaultItem(l.kind(),l.list());l.list().add(item);navigation.add(new Level(l.kind(),l.list(),item));scroll=0;refresh();});for(var v:l.list()){var o=v.getAsJsonObject();card(CampaignRuntime.str(o,"name").isBlank()?CampaignRuntime.str(o,"operation"):CampaignRuntime.str(o,"name"),CampaignRuntime.str(o,"id").isBlank()?CampaignRuntime.str(o,"key"):CampaignRuntime.str(o,"id"),accent(l.kind()),()->{navigation.add(new Level(l.kind(),l.list(),o));scroll=0;refresh();});}return;}
         var item=l.item();
@@ -135,7 +156,7 @@ public final class CampaignScreen extends Screen {
     @Override public void tick(){if(pending!=null&&System.currentTimeMillis()>deadline){pending=null;notice="请求超时，请重新读取；未确认的保存不会视为成功。";refresh();}}
     @Override public boolean isPauseScreen(){return false;}
     @Override public void render(GuiGraphics g,int x,int y,float partial){g.fill(0,0,width,height,0xE9101B24);g.fill(12,12,width-12,15,0xFF83D9BA);g.drawString(font,title,17,20,0xFF83D9BA,false);for(var c:cards){g.fill(c.x(),c.y(),c.x()+c.w(),c.y()+c.h(),0xF01B303D);g.fill(c.x(),c.y(),c.x()+3,c.y()+c.h(),c.color());g.drawString(font,font.plainSubstrByWidth(c.title(),c.w()-20),c.x()+10,c.y()+9,c.color(),false);g.drawString(font,font.plainSubstrByWidth(c.detail(),c.w()-20),c.x()+10,c.y()+28,0xFF9CB6C6,false);}for(var l:labels)g.drawString(font,font.plainSubstrByWidth(l.text(),span()-15),l.x(),l.y(),l.color(),false);g.drawString(font,font.plainSubstrByWidth(notice,width-120),14,height-24,0xFFE9BD70,false);super.render(g,x,y,partial);}
-    private static String kindName(String k){return switch(k){case "campaigns"->"战役";case "chapters"->"章节";case "states"->"重要状态与选择";case "actors"->"跨关人物";case "items"->"剧情物品";case "tasks"->"战役任务";case "collections"->"账号收藏";case "events"->"战役事件";case "bindings"->"人物绑定";case "effects"->"执行结果";default->k;};}
+    private static String kindName(String k){return switch(k){case "campaigns"->"战役";case "chapters"->"章节";case "states"->"重要节点";case "actors"->"跨关人物";case "items"->"剧情物品";case "tasks"->"战役任务";case "collections"->"账号收藏";case "events"->"战役事件";case "bindings"->"人物绑定";case "effects"->"执行结果";default->k;};}
     private static int accent(String k){return switch(k){case "campaigns","chapters"->0xFF72B8E0;case "items","collections"->0xFFE9BD70;case "events","effects"->0xFFBAA1E5;default->0xFF83D9BA;};}
-    private static String operationName(String k){return switch(k){case "STATE"->"记录重要状态／选择";case "TASK"->"更新战役任务";case "ACTOR"->"设置跨关人物状态";case "GIVE"->"发放剧情物品";case "TAKE"->"消耗剧情物品";case "COLLECTION"->"解锁账号纪念收藏";case "CHECKPOINT"->"保存安全检查点";case "COMPLETE"->"完成章节并结算";default->k;};}
+    private static String operationName(String k){return switch(k){case "STATE"->"记录重要节点";case "TASK"->"更新战役任务";case "ACTOR"->"设置跨关人物状态";case "GIVE"->"发放剧情物品";case "TAKE"->"消耗剧情物品";case "COLLECTION"->"解锁账号纪念收藏";case "CHECKPOINT"->"保存安全检查点";case "COMPLETE"->"完成章节并结算";default->k;};}
 }
